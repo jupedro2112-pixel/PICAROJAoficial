@@ -1449,6 +1449,9 @@ DailyRouletteSpin / Message. Panel → "🧠 Datos IA" (pestañas Análisis · C
   `primera_carga` (= exactamente 1 depósito real; `payout_refund` no cuenta).
 - **Hooks:** registro (3 altas), carga manual (A), auto-carga banco (B), self-service (C, `unrecorded`), retiro pagado (D). **Un flujo nuevo
   de registro o de carga acreditada tiene que llamar `outboundWebhook.notify(...)`** con `transactionId` estable (es el `event_id`).
+- **Entrada a Girox (#1170, 2026-12-01):** al mostrarse el casino (`_showCasinoFrame`), `_entryLoadChat` (home.js) abre sola la burbuja
+  del chat con el recuadro de datos de CARGAR (`spBankMsgShow`), una vez por entrada y otra tras 10 min en segundo plano; no en modo prueba
+  ni con el Chat clásico. El saludo local (`spGreetMsg`, texto `/sys_support_greet`) reemplaza `{saludo}` con `_spSaludo()` (hora de Argentina).
 - **Último acceso por campaña (#1169, 2026-12-01):** `attribution.last_touch_url` / `last_touch_at` / `last_touch_campaign_code` =
   `User.lastTouchUrl` / `lastTouchAt` / `lastTouchCode`. Los escriben: el alta de la landing externa (`_signupTouch`), la PWA con sesión
   (`campaign.js` → `POST /api/attribution/touch`; también cubre las altas de la PWA) y la landing externa cuando vuelve un dispositivo

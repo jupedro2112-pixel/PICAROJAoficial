@@ -373,6 +373,9 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
   **#562 WEBHOOKS SALIENTES** (`docs/ESPEC-WEBHOOKS-SALIENTES.md`): todo flujo NUEVO de registro o de carga acreditada llama
   `outboundWebhook.notify('registro'|'carga', user, {amount, firstDeposit, transactionId})` (y `'retiro'` al pagar un retiro). Secretos de los
   destinos cifrados con `JWT_SECRET` (rotarlo ⇒ recargarlos en Configuración → Webhooks salientes).
+  **Al entrar, el chat de cargas abierto con los datos (#1170, pedido del owner):** `_entryLoadChat` (home.js) abre la burbuja de Girox con
+  el recuadro de CARGAR una vez por entrada (y de nuevo tras 10 min en segundo plano); el saludo `/sys_support_greet` usa `{saludo}`
+  (Buenos días / tardes / noches, hora de Argentina). No volver al "datos solo al tocar CARGAR" del #1137 sin que el owner lo pida.
   **Último acceso por campaña (#1169):** `attribution.last_touch_*` sale de `User.lastTouchUrl/At/Code` (PWA con sesión
   `POST /api/attribution/touch`, landing `POST /api/landing/touch` y su alta). Es informativo: no cambia campaña / publicista / `source`.
   Un acceso cuenta solo si la URL MUESTRA la campaña (`_touchClean`): el código que la PWA recuerda en la cookie y reinyecta en cada

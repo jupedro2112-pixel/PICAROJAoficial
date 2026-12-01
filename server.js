@@ -16321,7 +16321,7 @@ async function initializeData() {
     // #1060 (owner): el botón ahora se llama "🆘 Otro problema" y va primero ⇒ el texto que lo nombra, si quedó el de antes sin editar.
     try { await Command.updateOne({ name: '/sys_support_to_button', response: 'Eso lo ve una persona del equipo 🙌 Tocá el botón 🆘 Tengo otro problema y te pasamos enseguida.' }, { $set: { response: 'Eso lo ve una persona del equipo 🙌 Tocá el botón 🆘 Otro problema (arriba de todo) y te pasamos enseguida.' } }); } catch (_) {}
     // #1135: saludo que invita a charlar (si quedó el de #1042-x sin editar).
-    try { await Command.updateMany({ name: '/sys_support_greet', response: { $in: [SUPPORT_GREET_OLD1042X, SUPPORT_GREET_OLD1135] } }, { $set: { response: SUPPORT_GREET_DEFAULT } }); } catch (_) {} // #1137-h: saludo nuevo (botones) si no lo editaron
+    try { await Command.updateMany({ name: '/sys_support_greet', response: { $in: [SUPPORT_GREET_OLD1042X, SUPPORT_GREET_OLD1135, SUPPORT_GREET_OLD1137H] } }, { $set: { response: SUPPORT_GREET_DEFAULT } }); } catch (_) {} // #1170: + el de #1137-h ⇒ saludo corto según la hora // #1137-h: saludo nuevo (botones) si no lo editaron
     // #1134 (owner): "Otro problema" pasó a 🎧 Soporte → Hablar con un agente ⇒ el texto que lo nombra, si quedó el de #1060 sin editar.
     try { await Command.updateOne({ name: '/sys_support_to_button', response: SUPPORT_TO_BUTTON_DEFAULT_OLD1060 }, { $set: { response: SUPPORT_TO_BUTTON_DEFAULT } }); } catch (_) {}
     // #1042-w (owner): "Tengo otro problema" ⇒ "Ya te paso con una persona del equipo, un segundo" (si quedó el texto anterior sin editar).
@@ -17372,7 +17372,7 @@ async function initializeData() {
     },
     {
       name: '/sys_support_greet',
-      description: 'CHAT NUEVO (#1042-x): saludo que ve el cliente en el chat CADA VEZ que entra a la app (no se guarda, no manda push). Variable: {usuario}. Vacío = sin saludo.',
+      description: 'CHAT NUEVO (#1042-x): saludo que ve el cliente en el chat CADA VEZ que entra a la app, arriba de los datos para cargar (no se guarda, no manda push). Variables: {saludo} = Buenos días / Buenas tardes / Buenas noches según la hora de Argentina (#1170), {usuario}. Vacío = sin saludo.',
       type: 'message',
       response: SUPPORT_GREET_DEFAULT
     },
@@ -18732,7 +18732,10 @@ const SUPPORT_BOT_DEFAULT = { enabled: true, model: supportBot.DEFAULT_MODEL, ef
 // #1042-v: ¿le llegó al cliente alguna respuesta (bot, automático o persona) desde `since`?
 const SUPPORT_GREET_OLD1042X = '¡Buenas, {usuario}! 👋 Esperamos tu carga para que pruebes tu suerte 🍀';
 const SUPPORT_GREET_OLD1135 = '¡Buenas, {usuario}! 👋 Escribime lo que necesites y te respondo al toque: cargas, retiros, bonos o cualquier duda 💬'; // #1042-x · #1135
-const SUPPORT_GREET_DEFAULT = '¡Buenas! 👋 Para cargar, retirar o reclamar cualquier beneficio, por favor apretá el botón correspondiente.'; // #1137-h (owner: "el mensaje de bienvenida cada vez que entren… y después, si hablan, que responda la IA")
+const SUPPORT_GREET_OLD1137H = '¡Buenas! 👋 Para cargar, retirar o reclamar cualquier beneficio, por favor apretá el botón correspondiente.'; // #1137-h
+// #1170 (owner 2026-12-01: "que aparezca Buenos días, buenas tardes o buenas noches dependiendo el horario y los datos que figuran cuando aprietan
+// CARGAR, cada vez que alguien entra a la app… el mensaje de bienvenida más resumido"). {saludo} lo completa la app con la hora de Argentina.
+const SUPPORT_GREET_DEFAULT = '{saludo} 👋 Te dejamos los datos para cargar 👇';
 const SUPPORT_TO_BUTTON_DEFAULT_OLD1060 = 'Eso lo ve una persona del equipo 🙌 Tocá el botón 🆘 Otro problema (arriba de todo) y te pasamos enseguida.';
 const SUPPORT_TO_BUTTON_DEFAULT = 'Eso lo ve una persona del equipo 🙌 Tocá 🎧 Soporte (arriba a la izquierda) y después "Hablar con un agente".'; // #1042-x · #1134: el botón ahora es 🎧 Soporte → Hablar con un agente (abajo del mensaje del bot también va el botón)
 async function _supportSentSince(userId, since) {

@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-01** (#1169)
+> **Última actualización: 2026-12-01** (#1170)
 
 ## Sesión 2026-11-09
 
@@ -15717,4 +15717,33 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
   solo toca los campos informativos; no cambia campaña, publicista ni atribución de Meta.
 - El destino del publicista tiene que tener tildado "atribución" en Configuración → Webhooks salientes para recibir el bloque.
 - **NO probado** contra el receptor real del publicista ni en un navegador: solo tests en frío y arranque del server de prueba.
+
+### 1170. 💬 Al entrar: el chat de cargas ABIERTO con los datos para transferir + saludo corto según la hora — app v758
+- **Owner (2026-12-01):** "cada vez que entren, sea de landing, página o aplicación, que siempre aparezca el mensaje con los datos para cargar
+  (titular, CBU, alias), igual que cuando aprietan cargar, el mismo recuadro, y el círculo de chat de cargas abierto". Y después: "que
+  aparezca Buenos días, buenas tardes o buenas noches dependiendo el horario y los datos que figuran cuando aprietan el botón cargar… es
+  prioridad que la gente tenga a mano siempre visible los datos del banco; el mensaje de bienvenida que sea más resumido".
+- **Cómo estaba:** en la burbuja de Girox los datos aparecían SOLO al tocar CARGAR (#1137) y el chat arrancaba cerrado; el saludo era
+  "¡Buenas! 👋 Para cargar, retirar o reclamar cualquier beneficio, por favor apretá el botón correspondiente."
+- **Qué se hizo (`public/js/home.js`):**
+  - `_entryLoadChat()`: al abrirse Girox (wrapper de `VIP.ui._showCasinoFrame`, 700 ms después) abre la burbuja (`_supportIntoCasino`) y
+    muestra el MISMO recuadro de CARGAR (`spBankMsgShow`), con el destello. Una vez por entrada: al cargar la página / abrir la app, y otra
+    vez si vuelven después de 10 min con la app en segundo plano. No abre el selector de comprobante si no hay datos de cuenta. No aplica
+    en modo prueba de una plataforma (#245) ni con el "Chat clásico" (ahí sigue la Carga rápida, #937). No espera más de 2,5 s a
+    `/api/support/ui-mode`.
+  - `_spSaludo()`: "¡Buenos días!" 6–12 · "¡Buenas tardes!" 12–20 · "¡Buenas noches!" 20–6, con la hora de ARGENTINA (no la del teléfono).
+    `spGreetMsg` reemplaza la variable nueva `{saludo}`.
+- **server.js:** `/sys_support_greet` por defecto = `{saludo} 👋 Te dejamos los datos para cargar 👇`. Quien tenía el texto anterior SIN
+  editar pasa solo al nuevo en el arranque; **si el owner lo había editado a mano se respeta** (se cambia en COMANDOS → `/sys_support_greet`,
+  variables `{saludo}` y `{usuario}`).
+- **Auditoría independiente (1 ronda, sobre la apertura automática):** sin bloqueantes; corregido lo que marcó (modo prueba abría el chat
+  y gastaba la entrada; espera sin tope a `ui-mode`). El saludo se agregó después y NO pasó por auditor (función pura + texto + migración
+  por coincidencia exacta; cubierto por el test).
+- **Dónde NO se cumple (a saber):** (1) con el menú Girox APAGADO en el panel el casino no se abre al entrar y esto no corre: el cliente
+  cae en el menú completo/básico con el chat cerrado; (2) con el "Chat clásico" activado; (3) si no hay CBU/alias cargado, abre el chat sin
+  recuadro; (4) salir al Inicio y volver a entrar a Girox en la misma sesión no lo repite.
+- **Efecto buscado pero a tener presente:** en el celular la burbuja ocupa casi toda la pantalla, así que al entrar el cliente ve el chat
+  y no el juego hasta que lo cierra con ✕ (revierte el "entrar sin ser invasivo" de #729 / #1137-o, por pedido del owner). Al volver tras
+  10 min se reabre aunque la haya cerrado.
+- Test: `node scripts/test-entry-load-chat.js` (16 casos). **NO probado en un navegador ni en un teléfono.**
 

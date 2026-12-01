@@ -481,11 +481,19 @@
     }
     // #1042-x (owner): saludo en el chat cada vez que entra a la app (local: no se guarda ni cuenta como mensaje).
     let _spGreet = null; const _spGreetAt = new Date().toISOString();
+    // #1170 (owner): el saludo dice Buenos días / Buenas tardes / Buenas noches según la hora de ARGENTINA (no la del teléfono, que puede estar mal).
+    function _spSaludo(d) {
+        let h = NaN;
+        try { h = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Argentina/Buenos_Aires', hour: 'numeric', hour12: false }).format(d || new Date())) % 24; } catch (_) {}
+        if (!Number.isFinite(h)) h = ((d || new Date()).getUTCHours() + 21) % 24; // sin Intl: Argentina = UTC-3
+        return h >= 6 && h < 12 ? '¡Buenos días!' : (h >= 12 && h < 20 ? '¡Buenas tardes!' : '¡Buenas noches!');
+    }
     function spGreetMsg() {
         if (!_spGreet || document.body.classList.contains('sp-classic')) return null;
         const u = (VIP.state && VIP.state.currentUser) || {};
+        const txt = String(_spGreet.text).replace(/\{saludo\}/g, _spSaludo());
         return { id: 'local-greet', senderId: 'support-bot', senderUsername: _spGreet.agent, senderRole: 'admin', receiverRole: 'user', type: 'text', channel: 'support',
-            content: u.username ? _spGreet.text.replace(/\{usuario\}/g, u.username) : _spGreet.text.replace(/,?\s*\{usuario\}/g, ''), timestamp: _spGreetAt, read: true, metadata: { bot: true, channel: 'support' } };
+            content: u.username ? txt.replace(/\{usuario\}/g, u.username) : txt.replace(/,?\s*\{usuario\}/g, ''), timestamp: _spGreetAt, read: true, metadata: { bot: true, channel: 'support' } };
     }
     // #1042-i: titular / alias / CBU de la cuenta vigente (mismo dato que la Carga automática: GET /api/config/cbu) para copiar con un toque.
     let _spBk = null;
@@ -567,7 +575,8 @@
                 '<button type="button" class="sbm-attach" onclick="VIP.autoload.pickReceipt(\'chat\')"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M7 9l5-5 5 5"/><path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg> Subir comprobante</button></div>';
             // #1134 (owner: "está mandando constantemente los datos del CBU; eso cuando apenas entran, 1 vez"): se muestra UNA vez por apertura de
             // la app, en su lugar (debajo del saludo); después los mensajes nuevos quedan abajo y no vuelve a saltar al final.
-            // #1137 (owner): en la burbuja de Girox los datos aparecen SÓLO al tocar CARGAR (o CARGA AQUÍ), no solos al entrar.
+            // #1137 (owner): en la burbuja de Girox los datos aparecen al tocar CARGAR (o CARGA AQUÍ)… y, desde #1170, también solos AL ENTRAR
+            // (`_entryLoadChat` abre la burbuja y llama a esto con show=true).
             if (show) { _sbmShown = true; _sbmPlace(true); try { VIP.chat.scrollToBottom(); } catch (_) {} }
             else if (!_sbmShown && !_spCasino) { _sbmShown = true; _sbmPlace(true); try { VIP.chat.scrollToBottom(); } catch (_) {} }
         } catch (_) {}
@@ -2732,6 +2741,39 @@
         try { _sbmEl.classList.remove('sbm-flash'); void _sbmEl.offsetWidth; _sbmEl.classList.add('sbm-flash'); } catch (_) {}
         setTimeout(() => { try { VIP.chat.scrollToBottom(); } catch (_) {} }, 120);
     }
+    // #1170 (owner 2026-12-01: "cada vez que entren, sea de la landing, la página o la aplicación, que SIEMPRE aparezca el mensaje con los datos
+    // para cargar — titular, CBU, alias —, igual que cuando aprietan CARGAR, el mismo recuadro, y el círculo del chat de cargas abierto").
+    // Al abrirse Girox se abre sola la burbuja del chat con el recuadro de los datos al final, como si hubieran tocado CARGAR. Una vez por
+    // entrada: al cargar la página / abrir la app, y de nuevo si vuelven después de 10 min con la app en segundo plano. Reemplaza al #1137
+    // ("los datos SÓLO al tocar CARGAR") para el momento de entrar. Con el "Chat clásico" del panel no aplica (ahí abre la Carga rápida, #937).
+    // A diferencia de spCargar(), si no hay datos de la cuenta NO abre el selector de comprobante: nadie tocó nada.
+    let _entryChatDone = false, _entryChatBusy = false, _entryHiddenAt = 0;
+    function _entryIsTest() { try { const ov = _el('casinoOverlay'); return !!(ov && ov.classList.contains('casino-test')); } catch (_) { return false; } }
+    async function _entryLoadChat() {
+        if (_entryChatDone || _entryChatBusy) return;
+        if (!(VIP.state && VIP.state.currentToken) || !_casinoIsOpen()) return;
+        if (_entryIsTest()) return; // modo prueba de una plataforma: sin chat (#245) y sin gastar la entrada
+        _entryChatBusy = true;
+        try {
+            let classic = document.body.classList.contains('sp-classic');
+            // con la red colgada no se espera para siempre: a los 2,5 s sigue con lo último que se sabe
+            try { classic = await Promise.race([spUiMode(), new Promise((res) => setTimeout(() => res(document.body.classList.contains('sp-classic')), 2500))]); } catch (_) {}
+            if (!_casinoIsOpen() || _entryIsTest()) return; // salió del casino mientras se consultaba: se reintenta en la próxima apertura
+            _entryChatDone = true;
+            if (classic) return;
+            if (!_spCasino) _supportIntoCasino();
+            try { await spBankMsgShow(); } catch (_) {}
+            if (_sbmEl && _sbmEl.isConnected) { try { _sbmEl.classList.remove('sbm-flash'); void _sbmEl.offsetWidth; _sbmEl.classList.add('sbm-flash'); } catch (_) {} }
+            setTimeout(() => { try { VIP.chat.scrollToBottom(); } catch (_) {} }, 120);
+        } catch (_) {} finally { _entryChatBusy = false; }
+    }
+    try {
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) { _entryHiddenAt = Date.now(); return; }
+            const away = _entryHiddenAt ? Date.now() - _entryHiddenAt : 0; _entryHiddenAt = 0;
+            if (away >= 10 * 60 * 1000) { _entryChatDone = false; setTimeout(() => { try { _entryLoadChat(); } catch (_) {} }, 600); }
+        });
+    } catch (_) {}
     // #1137-n (owner: "si está abierto el chat, que no se tapen los sorteos"): la burbuja nunca sube por encima de la barra de arriba del casino
     // (logo / Sorteo mensual + el banner del sorteo #casinoSrtBar). Se mide la barra y se achica el alto del chat si hace falta.
     let _spFitObs = null, _spFitRaf = 0;
@@ -3156,6 +3198,7 @@
             VIP.ui._showCasinoFrame = function () {
                 const r = _origShowFrame.apply(this, arguments);
                 try { renderCasinoTabs(); } catch (_) {}
+                setTimeout(() => { try { _entryLoadChat(); } catch (_) {} }, 700); // #1170: al entrar, el chat de cargas abierto con los datos
                 return r;
             };
         }
