@@ -59,6 +59,12 @@ function sign(secret, timestamp, body) {
   return crypto.createHmac('sha256', String(secret)).update(String(timestamp) + '.' + body).digest('hex');
 }
 
+function _isoOrNull(d) {
+  if (!d) return null;
+  const t = new Date(d);
+  return isNaN(t.getTime()) ? null : t.toISOString();
+}
+
 function _fbclidFromFbc(fbc) {
   const m = String(fbc || '').match(/^fb\.\d+\.\d+\.(.+)$/);
   return m ? m[1] : null;
@@ -119,7 +125,12 @@ function buildPayload({ event, eventId, user, scope, opts, dest }) {
       utm_content: utm.content || utm.utm_content || null,
       utm_term: utm.term || utm.utm_term || null,
       landing_url: u.landingUrl || null,
-      registration_ip: u.registrationIp || null
+      registration_ip: u.registrationIp || null,
+      // #1169 último acceso REAL por un enlace de campaña (aparte del origen de alta). null = no se identificó ninguno.
+      // La fecha es la del acceso, NO la del depósito: no cambia sola con cada carga.
+      last_touch_url: u.lastTouchUrl || null,
+      last_touch_at: _isoOrNull(u.lastTouchAt),
+      last_touch_campaign_code: u.lastTouchCode || null
     };
   }
   if (dest && dest.fields && dest.fields.contacto) {
@@ -216,10 +227,10 @@ async function _notify(event, user, opts) {
   dests = dests.filter((d) => d && d.enabled && d.url);
   if (!dests.length) return;
   let u = user;
-  if (u && u.id && (!u.username || u.acquisitionCampaign === undefined)) {
+  if (u && u.id && (!u.username || u.acquisitionCampaign === undefined || u.lastTouchAt === undefined)) { // #1169: + doc recortado sin el último acceso
     try {
       const User = require('../models/User');
-      u = (await User.findOne({ id: String(u.id) }).select('id username createdAt acquisitionCampaign acquisitionInfluencer acquisitionSource lastTouchCampaign giroxOwnerCampaign acquisitionUtm metaFbc metaFbp landingUrl registrationIp email phone phoneVerified').lean()) || u;
+      u = (await User.findOne({ id: String(u.id) }).select('id username createdAt acquisitionCampaign acquisitionInfluencer acquisitionSource lastTouchCampaign lastTouchUrl lastTouchAt lastTouchCode giroxOwnerCampaign acquisitionUtm metaFbc metaFbp landingUrl registrationIp email phone phoneVerified').lean()) || u;
     } catch (_) {}
   }
   if (!u) return;
@@ -246,7 +257,7 @@ async function wants(event) {
 async function sendTest(dest) {
   const payload = buildPayload({
     event: 'prueba', eventId: 'prueba_' + Date.now(),
-    user: { id: 'prueba-0000-0000-0000-000000000000', createdAt: new Date(), acquisitionCampaign: 'PRUEBA', acquisitionSource: 'landing', landingUrl: (_cfg.publicBaseUrl() || 'https://ejemplo.com') + '/PRUEBA', email: 'prueba@ejemplo.com', phone: '+5491100000000', metaFbc: 'fb.1.1700000000000.AbCdEf', metaFbp: 'fb.1.1700000000000.123456' },
+    user: { id: 'prueba-0000-0000-0000-000000000000', createdAt: new Date(), acquisitionCampaign: 'PRUEBA', acquisitionSource: 'landing', landingUrl: (_cfg.publicBaseUrl() || 'https://ejemplo.com') + '/PRUEBA', email: 'prueba@ejemplo.com', phone: '+5491100000000', metaFbc: 'fb.1.1700000000000.AbCdEf', metaFbp: 'fb.1.1700000000000.123456', lastTouchUrl: (_cfg.publicBaseUrl() || 'https://ejemplo.com') + '/PRUEBA2?utm_source=meta', lastTouchAt: new Date(), lastTouchCode: 'PRUEBA2' },
     scope: { publisher: 'Publicista de prueba', campaignCode: 'PRUEBA' },
     opts: { amount: 5000, firstDeposit: true, transactionId: 'tx_prueba', test: true }, dest
   });

@@ -1449,6 +1449,16 @@ DailyRouletteSpin / Message. Panel → "🧠 Datos IA" (pestañas Análisis · C
   `primera_carga` (= exactamente 1 depósito real; `payout_refund` no cuenta).
 - **Hooks:** registro (3 altas), carga manual (A), auto-carga banco (B), self-service (C, `unrecorded`), retiro pagado (D). **Un flujo nuevo
   de registro o de carga acreditada tiene que llamar `outboundWebhook.notify(...)`** con `transactionId` estable (es el `event_id`).
+- **Último acceso por campaña (#1169, 2026-12-01):** `attribution.last_touch_url` / `last_touch_at` / `last_touch_campaign_code` =
+  `User.lastTouchUrl` / `lastTouchAt` / `lastTouchCode`. Los escriben: el alta de la landing externa (`_signupTouch`), la PWA con sesión
+  (`campaign.js` → `POST /api/attribution/touch`; también cubre las altas de la PWA) y la landing externa cuando vuelve un dispositivo
+  con cuenta (`POST /api/landing/touch`, sin sesión, solo estos campos, límite `touchIpLimiter`). Todo pasa por `_touchClean` (la URL
+  tiene que MOSTRAR la campaña: `/CODIGO`, `?p=`, o parámetro de anuncio — el código que la PWA recuerda en la cookie `vip_campaign` y
+  reinyecta en cada apertura NO cuenta, o la fecha se movería sola) y `_noteLastTouch` → `_touchResolve` (solo si es más nuevo; código validado en `Campaign`; un enlace por nombre del publicista vale
+  para SU campaña). El enlace de campaña (`/:code`) se sirve con `window.__VIP_CAMPAIGN_FRESH__ = true` (`renderIndexHtml({ fresh })`): no
+  ponerlo en `/` ni en el catch-all. La app no cuenta recargas, volver atrás, ni el mismo clic de anuncio dos veces. Es INFORMATIVO: `campaign` / `publisher` / `source` siguen siendo los del alta.
+  **No llamar a ningún campo `lastTouchCampaign`:** `metaCapi.resolveEventScope` lo lee y cambiaría el publicista del jugador.
+  Test: `node scripts/test-last-touch.js`.
 - **Panel:** Configuración → "🔗 Webhooks salientes" (`/api/admin/webhooks*`, sólo admin general): alta/edición, prueba, formato para
   pasarle al publicista. Rotar `JWT_SECRET` ⇒ secretos ilegibles ⇒ recargarlos.
 

@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-11-25** (#1168c)
+> **Última actualización: 2026-12-01** (#1169)
 
 ## Sesión 2026-11-09
 
@@ -15649,3 +15649,72 @@ tenía (varias ya estaban, con otros nombres).
   → hgcash por otra cuenta real pasa tras la espera sin pedir confirmación (igual que en el origen). (5) `lookupName` y `message` del toast
   del pago siguen sin escapar (de antes, igual que en el origen).
 - **NO probado:** nada contra hgcash ni Finpro reales, ni el panel en un navegador. Solo tests en frío y arranque del server de prueba.
+
+## Sesión 2026-12-01
+
+### 1169. 🔗 Webhooks salientes: ÚLTIMO ACCESO POR CAMPAÑA (`attribution.last_touch_*`) — app v757 · panel v326
+**Pedido del publicista (PulWin, grupo "Consultas - general pulwin", 2026-12-01):** en algunas cargas `user.source` les llega con un
+origen genérico o distinto del que ya tenían asociado al jugador y no las pueden atribuir. Caso típico: el jugador se registra por la
+campaña A, no carga, y semanas después vuelve por un anuncio de la campaña B y carga. Propusieron — sin tocar restricciones, altas ni qué
+es primera carga — sumar dentro de `attribution`: `last_touch_url`, `last_touch_at` y `last_touch_campaign_code` (null si no se
+identifica; la fecha cambia solo con un acceso real por campaña, nunca sola por cada depósito). El owner lo aprobó para PICAROJAoficial y
+CARGASGIROXactivo.
+
+**Lo que se encontró leyendo el código (lo que el publicista veía era cierto):** `user.source` es UN solo campo (`User.landingUrl`). Se
+guarda en el alta, el login lo PISA si el navegador manda otra URL, y en la entrada rápida sin URL queda la dirección pelada del sitio
+(el "genérico"). Además la PWA guarda en `localStorage['vipLandingUrl']` la PRIMERA URL con señal de campaña y no la renueva, así que
+tampoco era un "último acceso". No se guardaba la fecha. `campaign` / `publisher` / `user.id` no cambian nunca (son los del alta) y las
+recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el dispositivo ya tenía cuenta, no avisaba nada.
+
+**Qué se hizo**
+- `User.lastTouchUrl` / `lastTouchAt` / `lastTouchCode`. **El código NO se llama `lastTouchCampaign` a propósito:**
+  `metaCapi.resolveEventScope` lee ese nombre y le cambiaría el publicista al jugador (y a qué destino va cada webhook).
+- server.js: `_touchClean(url, code, trust)` — acceso "por campaña" = **la URL lo MUESTRA**: el código en la ruta (`/CODIGO`) o en
+  `?p=` / `?campaign=`, o un parámetro de anuncio (fbclid / gclid / ttclid / utm_*). Un código que no figura en la URL no alcanza
+  (INGRESO tampoco); solo http/https, ≤ 2000. `trust` = URL actual de la landing externa (puede traer el código fijo en la página).
+  `_noteLastTouch(userId, url, code, ageMs, trust)`: atómico, solo si es MÁS NUEVO que el guardado; `ageMs` relativo para no depender
+  del reloj del teléfono; 0..60 días; solo rol `user`; un código que no existe en `Campaign` no se guarda. `_signupTouch`: SOLO el alta
+  de la landing externa deja su acceso (no la entrada rápida, `req._quickEntry`). Las altas de la PWA no: ahí lo avisa la app.
+- Dos entradas: `POST /api/attribution/touch` (PWA con sesión) y `POST /api/landing/touch` (landing externa, dispositivo que ya tiene
+  cuenta: por usuario, sin sesión, límite por IP PROPIO `touchIpLimiter` — 60/h, `LANDING_TOUCH_MAX_PER_IP_HOUR` —, CORS abierto como
+  `/api/landing/signup`; **solo** escribe `lastTouch*` y responde siempre lo mismo).
+- PWA `campaign.js`: `captureLastTouch` anota cada visita cuya URL muestra la campaña (antes de `cleanUrl()`), `reportLastTouch` /
+  `scheduleLastTouch` avisan al server cuando hay sesión (reintenta ~10 min; si no, queda pendiente en `localStorage['vipLastTouch']`
+  hasta la próxima carga, 30 días).
+- `landing/index.html`: al volver un dispositivo con cuenta (`girox_signed`) avisa el acceso. **Hay que volver a publicar la landing**
+  donde esté alojada para que esto corra.
+- Webhook: los 3 campos dentro de `attribution` (solo destinos con "atribución" tildada). `_notify` re-lee al usuario si el flujo le pasó
+  un doc recortado sin esos campos. Aviso de prueba, ayuda del panel y `docs/ESPEC-WEBHOOKS-SALIENTES.md` actualizados.
+- **Lo que NO cambia:** `campaign`, `publisher`, `source`, `landing_url`, `user.id`, `first_deposit`, `transaction_id`, a qué destino va
+  cada aviso, los eventos de Meta, las restricciones por dispositivo/IP.
+- Test: `node scripts/test-last-touch.js` (69 casos).
+- **Auditoría independiente (regla del owner), 3 rondas.** La 1ª frenó el despliegue: (a) la PWA reinyecta el código de campaña desde la
+  cookie `vip_campaign` (60 días) en CADA apertura, así que el acceso se "renovaba" solo y pisaba la URL real con la home — justo lo que
+  el publicista pidió que no pasara; (b) el aviso de la landing gastaba el cupo de ALTAS por IP (8/h) y podía dejar sin registro a los
+  nuevos de la pauta; (c) el alta de la PWA guardaba la primera URL del dispositivo, que puede ser de otra campaña; (d) el código no se
+  validaba y la ruta de la landing dejaba averiguar si un usuario existe. Todo corregido (lo de arriba ya es la versión corregida).
+  La 2ª encontró que una RECARGA seguía contando (la URL limpia conserva el `fbclid`) y borraba el código, y que los enlaces por nombre
+  del publicista (`/juan-perez`) nunca contaban. Corregido: la app ignora recargas / volver atrás / el mismo clic de anuncio / la misma
+  URL dentro de 30 min; el server marca la respuesta del enlace de campaña (`window.__VIP_CAMPAIGN_FRESH__`, solo en `/:code`) y
+  `_touchResolve` acepta el nombre del publicista de ESA campaña; el reintento del aviso sigue cada minuto pasado los 10 min.
+  También se sumó la landing INTERNA (`public/landing/index.html`, `/l/CODIGO`): si el navegador tiene sesión de la app, avisa el acceso.
+
+**A saber / límites**
+- La 3ª auditoría aprobó el despliegue y dejó casos de borde SIN arreglar (solo afectan a estos campos informativos): un enlace por
+  nombre (`/juan-perez`) o con barra final no se limpia de la barra de direcciones, así que reabrirlo más de 30 min después cuenta como
+  otro acceso; solo se recuerda el último clic de anuncio (reabrir desde el historial uno más viejo cuenta de nuevo); con `localStorage`
+  bloqueado no hay memoria para descartar repetidos; `/landing?c=CODIGO` solo cuenta si además trae parámetros de anuncio. El test no
+  prueba la marca `__VIP_CAMPAIGN_FRESH__` contra `index.html`: si se cambia el texto `window.__VIP_CAMPAIGN_CODE__ = '…';` de ahí, los
+  enlaces por nombre dejan de anotar el código sin que falle nada.
+- Alta desde la PWA: el evento `registro` sale con `last_touch_*` en null; la app lo avisa unos segundos después (antes de la carga).
+- Recargar la landing EXTERNA en un dispositivo con cuenta cuenta como un acceso nuevo (ahí no hay forma barata de distinguirlo).
+- El acceso pendiente es del DISPOSITIVO: si entra otra cuenta en ese navegador dentro de los 30 días, se le anota a esa.
+- Si el jugador ve el anuncio pero NO entra por el enlace (abre la app ya instalada y carga), la página nunca vio el enlace: va null.
+- Jugadores ya existentes: `last_touch_*` va en null hasta que vuelvan a entrar por un enlace de campaña.
+- `user.source` sigue pudiendo cambiar en el login (comportamiento de antes, lo usa también la atribución de Meta). No se tocó: con
+  `last_touch_*` el publicista ya no depende de ese campo. Si pide que `source` quede fijo al del alta, es un cambio aparte.
+- `/api/landing/touch` no tiene sesión (la landing no la tiene): alguien que conozca un usuario podría anotarle un acceso falso. Por eso
+  solo toca los campos informativos; no cambia campaña, publicista ni atribución de Meta.
+- El destino del publicista tiene que tener tildado "atribución" en Configuración → Webhooks salientes para recibir el bloque.
+- **NO probado** contra el receptor real del publicista ni en un navegador: solo tests en frío y arranque del server de prueba.
+

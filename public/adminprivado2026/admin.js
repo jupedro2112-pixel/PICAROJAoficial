@@ -7894,7 +7894,7 @@ function _whFormatText(d) {
     lines.push('    id = identificador unico y estable del jugador; source = URL completa de origen (dominio, ruta y parametros) con la que entro el jugador');
     lines.push('  (en primera_carga' + (ev.carga ? ' / carga' : '') + (ev.retiro ? ' / retiro' : '') + ') amount, currency, first_deposit, transaction_id, occurred_at');
     if (ev.visita) lines.push('  (en visita) occurred_at = momento del ingreso; visit: { installed } (true = app instalada, false = navegador); amount y transaction_id van en null.\n    Se manda cuando el jugador, con sesion iniciada, abre la pagina o la app: a lo sumo una visita cada 30 minutos por jugador.');
-    if (f.atribucion) lines.push('  attribution: { fbclid, fbc, fbp, utm_source, utm_medium, utm_campaign, utm_content, utm_term, landing_url, registration_ip }');
+    if (f.atribucion) lines.push('  attribution: { fbclid, fbc, fbp, utm_source, utm_medium, utm_campaign, utm_content, utm_term, landing_url, registration_ip,\n                 last_touch_url, last_touch_at, last_touch_campaign_code }\n    last_touch_* = ULTIMO acceso real del jugador por un enlace de campana (URL completa, fecha ISO, codigo); null si no se identifico.\n    No cambia campaign / publisher / source, que siguen siendo los del alta. La fecha es la del acceso, no la de la carga.');
     if (f.contacto) lines.push('  contact: { email, phone, phone_verified }');
     lines.push('\nResponder 2xx. Con 5xx o timeout se reintenta (hasta 10 veces); con 4xx no se reintenta.');
     return lines.join('\n');

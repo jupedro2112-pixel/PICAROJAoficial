@@ -139,6 +139,96 @@ VIP.campaign = (function () {
         return _landingUrl || null;
     }
 
+    // ── Último acceso por campaña (#1169) ───────────────────────────────────
+    // A diferencia de `vipLandingUrl` (que guarda la PRIMERA URL y no se pisa), acá se
+    // anota CADA visita que llega por un enlace de campaña: URL completa + cuándo + código.
+    // Si hay sesión se le avisa al server (`/api/attribution/touch`), que lo manda en los
+    // webhooks salientes como `attribution.last_touch_*`. Si todavía no hay sesión queda
+    // pendiente y se avisa cuando el jugador entra. No crea cuentas ni cambia su campaña.
+    const LAST_TOUCH_KEY = 'vipLastTouch';
+    const LAST_TOUCH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+    let _lastTouch = null;      // { url, at, code, sent }
+    let _touchTimer = null;
+    let _touchTries = 0;
+
+    function _readLastTouch() {
+        if (_lastTouch) return _lastTouch;
+        try {
+            const t = JSON.parse(lsGet(LAST_TOUCH_KEY) || 'null');
+            if (t && t.url && t.at) _lastTouch = t;
+        } catch (e) { /* ignore */ }
+        return _lastTouch;
+    }
+
+    // Debe correr ANTES de cleanUrl() (necesita la URL original).
+    // El código cuenta SOLO si ESTA visita es por el enlace: el server marca la respuesta de /CODIGO o /nombre-del-publicista
+    // (`__VIP_CAMPAIGN_FRESH__`), o la URL lo trae en ?p= / ?campaign=. El server también lo recuerda 60 días en una cookie y
+    // lo reinyecta en cada apertura: eso NO es un acceso nuevo por campaña (movería la fecha sola).
+    // Tampoco cuenta una RECARGA ni volver atrás, ni el mismo clic de anuncio otra vez (la URL limpia conserva el fbclid).
+    function captureLastTouch(fromUrl) {
+        try {
+            try {
+                const nav = (window.performance && performance.getEntriesByType) ? performance.getEntriesByType('navigation')[0] : null;
+                if (nav && (nav.type === 'reload' || nav.type === 'back_forward')) return;
+            } catch (e) { /* sin API: seguimos con los otros controles */ }
+            const params = new URLSearchParams(window.location.search || '');
+            const hasAdParam = ['fbclid', 'gclid', 'ttclid', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term']
+                .some(function (k) { const v = params.get(k); return !!(v && v.trim()); });
+            const qCode = String(params.get('p') || params.get('campaign') || '').toUpperCase().trim();
+            let seg = '';
+            try { seg = decodeURIComponent((window.location.pathname || '').replace(/^\/+/, '').split('/')[0] || '').toUpperCase(); } catch (e) { seg = ''; }
+            let code = fromUrl && fromUrl.code ? String(fromUrl.code).toUpperCase() : '';
+            if (code === 'INGRESO') code = ''; // la campaña orgánica no es un acceso por campaña (y no debe pisar uno pendiente)
+            if (!(code && (window.__VIP_CAMPAIGN_FRESH__ === true || seg === code || qCode === code))) code = '';
+            if (!code && !hasAdParam) return;
+            const click = params.get('fbclid') || params.get('gclid') || params.get('ttclid') || '';
+            const prev = _readLastTouch();
+            if (prev) {
+                if (click && prev.click === click) return;                                   // el mismo clic de anuncio
+                if (prev.url === window.location.href && Date.now() - Number(prev.at || 0) < 30 * 60 * 1000) return; // la misma URL recién
+            }
+            _lastTouch = { url: window.location.href, at: Date.now(), code: code || null, click: click || null, sent: false };
+            lsSet(LAST_TOUCH_KEY, JSON.stringify(_lastTouch));
+        } catch (e) { /* ignore */ }
+    }
+
+    async function reportLastTouch() {
+        const t = _readLastTouch();
+        if (!t || t.sent) return true;
+        const age = Date.now() - Number(t.at || 0);
+        if (!(age >= 0) || age > LAST_TOUCH_TTL_MS) { t.sent = true; lsSet(LAST_TOUCH_KEY, JSON.stringify(t)); return true; }
+        const token = (window.VIP && VIP.state && VIP.state.currentToken) || lsGet('userToken');
+        if (!token) return false;
+        try {
+            const r = await fetch(`${VIP.config.API_URL}/api/attribution/touch`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+                body: JSON.stringify({ url: t.url, code: t.code || undefined, ageMs: age })
+            });
+            if (r.status === 401 || r.status === 403) { _touchTries = 400; return false; } // sesión vencida: no insistir; queda pendiente para la próxima carga
+            if (!r.ok) return false;
+            t.sent = true;
+            lsSet(LAST_TOUCH_KEY, JSON.stringify(t));
+            return true;
+        } catch (e) { return false; }
+    }
+
+    // Reintenta solo un rato (el jugador puede iniciar sesión unos segundos después de llegar).
+    // Si no llega a avisar, queda pendiente en localStorage y se reintenta en la próxima carga.
+    function scheduleLastTouch() {
+        const t = _readLastTouch();
+        if (!t || t.sent || _touchTimer) return;
+        const tick = async function () {
+            _touchTimer = null;
+            _touchTries++;
+            let done = false;
+            try { done = await reportLastTouch(); } catch (e) { done = false; }
+            // 10 min cada 15 s y después cada minuto (sin sesión no llama al server): cubre al que tarda en entrar.
+            if (!done && _touchTries < 400) _touchTimer = setTimeout(tick, _touchTries < 40 ? 15000 : 60000);
+        };
+        _touchTimer = setTimeout(tick, 2500);
+    }
+
     function saveAttribution(attribution) {
         const record = {
             code: attribution.code,
@@ -297,6 +387,8 @@ VIP.campaign = (function () {
         captureFbCookies();
         captureLandingUrl();
         const fromUrl = readFromUrl();
+        captureLastTouch(fromUrl); // #1169: antes de cleanUrl()
+        scheduleLastTouch();
         if (fromUrl) {
             saveAttribution(fromUrl);
             trackClick(fromUrl);
@@ -316,6 +408,7 @@ VIP.campaign = (function () {
         getFbc,
         getFbp,
         getLandingUrl,
+        reportLastTouch,
         clearAttribution,
         wasFreshlyCaptured,
         // Útil para Meta Pixel custom_data:

@@ -345,6 +345,20 @@
     document.body.appendChild(bar); document.body.style.paddingTop = '44px';
   }
 
+  // ÚLTIMO ACCESO POR CAMPAÑA (#1169): si en este navegador ya hay una sesión de la app, el jugador YA registrado volvió
+  // por este enlace de campaña → se anota el acceso (URL completa + código) para los webhooks. No crea cuenta ni cambia su campaña.
+  try {
+    var _tok = null; try { _tok = localStorage.getItem('userToken'); } catch (e) {}
+    var _nav = (window.performance && performance.getEntriesByType) ? performance.getEntriesByType('navigation')[0] : null;
+    var _isReload = !!(_nav && (_nav.type === 'reload' || _nav.type === 'back_forward'));
+    if (_tok && campaign && campaign !== 'DEMO' && campaign !== 'INGRESO' && !_isReload) {
+      fetch(baseUrl + '/api/attribution/touch', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + _tok },
+        body: JSON.stringify({ url: location.href, code: campaign, ageMs: 0 })
+      }).catch(function () {});
+    }
+  } catch (e) {}
+
   // ── paso 1: crear cuenta ──
   var result = null;
   $('form').addEventListener('submit', function (ev) {

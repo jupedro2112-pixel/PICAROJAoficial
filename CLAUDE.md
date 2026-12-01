@@ -373,6 +373,12 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
   **#562 WEBHOOKS SALIENTES** (`docs/ESPEC-WEBHOOKS-SALIENTES.md`): todo flujo NUEVO de registro o de carga acreditada llama
   `outboundWebhook.notify('registro'|'carga', user, {amount, firstDeposit, transactionId})` (y `'retiro'` al pagar un retiro). Secretos de los
   destinos cifrados con `JWT_SECRET` (rotarlo ⇒ recargarlos en Configuración → Webhooks salientes).
+  **Último acceso por campaña (#1169):** `attribution.last_touch_*` sale de `User.lastTouchUrl/At/Code` (PWA con sesión
+  `POST /api/attribution/touch`, landing `POST /api/landing/touch` y su alta). Es informativo: no cambia campaña / publicista / `source`.
+  Un acceso cuenta solo si la URL MUESTRA la campaña (`_touchClean`): el código que la PWA recuerda en la cookie y reinyecta en cada
+  apertura no cuenta (movería la fecha sola). **No crear
+  un campo `lastTouchCampaign` en `User`** (`metaCapi.resolveEventScope` lo lee y le cambiaría el publicista al jugador); la ruta de la
+  landing no tiene sesión, así que no debe escribir nada más que esos campos. Test: `node scripts/test-last-touch.js`.
   **#532:** `executePayoutsForPeriod` RESERVA las comisiones (`status:'paying'`+`payingToken`) antes de acreditar: un flujo nuevo que pague
   comisiones debe pasar por ese servicio, nunca leer `calculated` y acreditar por su cuenta. Las rutas que leen netwin en vivo van con
   `referralLiveLimiter` (comparten los 60 req/min de 1girox con cargas y retiros).
