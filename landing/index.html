@@ -296,33 +296,98 @@
 
 <script>
 (function () {
+  // ==== SERVIDORES (#1172) — UNA línea por página, en ORDEN DE PRIORIDAD ====
+  // La MISMA landing sirve para todos: el servidor sale del código de campaña del link (landing.com/PR500). Se le pregunta a TODOS a la vez
+  // si la campaña existe y se usa el PRIMERO de esta lista que diga "activa". Página nueva = agregarla acá (+ SITE_URL en su AWS + siblingSites).
+  // ⚠️ Sólo https:// y el dominio público (NO el host .elasticbeanstalk.com: sólo HTTP → mixed content). vipcargas.com es OTRA página (VIPCARGAS).
+  var BACKENDS = ['https://picaroja.com', 'https://rapidogirox.com', 'https://picarojaok.com'];
   // ==== CONFIGURAR ====
-  var API_BASE_DEFAULT = 'https://picaroja.com';    // backend real de PICA ROJA (#570). ⚠️ vipcargas.com es VIPCARGAS (OTRA página: ahí no existe la pauta y Cloudflare bloquea el preflight → "Sin conexión"); chat1girox.com es otra más. NO usar el host .elasticbeanstalk.com (solo HTTP → mixed content).
+  var API_BASE_DEFAULT = BACKENDS[0];                // sin código de campaña ni coincidencia: el primero de la lista (picaroja.com, #570)
   var CAMPAIGN_CODE = '';                            // fijo, o vacío = tomar de la URL
   var BONUS_BIG = '100%';                             // ⚠️ tu oferta REAL
   var BONUS_SUB = 'EN TU PRIMERA CARGA';
   var BONUS_NOTE = '+$5.000 EXTRA instalando nuestra app'; // #832          // línea chica debajo (vacío = no se muestra); si el backend responde, se pisa con los % reales
   // ====================
 
-  // Override del backend por URL (para PROBAR contra otro entorno sin editar el
-  // archivo): agregá ?api=https://tuapp.onrender.com a la URL. Sin ese parámetro
-  // usa el backend de producción. Solo se acepta https://.
-  var API_BASE = API_BASE_DEFAULT;
-  // #1136 (owner): la MISMA landing se usa para dos páginas (dos AWS con bases distintas): picaroja.com y rapidogirox.com. El servidor sale del
-  // dominio de la landing (si tiene "rapido" o "autogirox" ⇒ rapidogirox.com) o de ?api= (sólo estos dominios). Así el registro se crea en la página correcta.
-  var API_BACKENDS = ['https://picaroja.com', 'https://rapidogirox.com'];
+  // >>> #1172 ELECCIÓN DEL SERVIDOR (funciones PURAS: scripts/test-landing-multisite.js las corta por estos marcadores)
+  // Regla vieja (#1136-c/d) por el dominio de la landing: "rapido" o "autogirox" (autogiroxcomp.com = landing de rapidogirox) ⇒ rapidogirox.com.
+  function hostBackend(hostname) {
+    var h = String(hostname || '').toLowerCase();
+    if (h.indexOf('rapido') !== -1 || h.indexOf('autogirox') !== -1) return 'https://rapidogirox.com';
+    return null;
+  }
+  // answers[i] = respuesta de list[i]: undefined = todavía no contestó · null = falló / no contestó a tiempo · { exists, active }.
+  // done=false ⇒ devuelve un servidor SÓLO si ya es seguro (un "activa" y todos los de antes en la lista ya contestaron que no); si no, null.
+  // done=true  ⇒ el primero ACTIVO en orden de la lista; si ninguno, el primero que la tiene (aunque inactiva); si no, la regla del dominio;
+  //              si no, el primero de la lista.
+  function pickBackend(list, answers, done, hostname) {
+    var i;
+    for (i = 0; i < list.length; i++) {
+      var a = answers[i];
+      if (a === undefined && !done) return null;
+      if (a && a.active === true) return list[i];
+    }
+    if (!done) return null;
+    for (i = 0; i < list.length; i++) { if (answers[i] && answers[i].exists === true) return list[i]; }
+    var hb = hostBackend(hostname);
+    if (hb) return hb;
+    return list[0];
+  }
+  // <<< #1172 ELECCIÓN DEL SERVIDOR
+
+  var API_BASE = hostBackend(location.hostname) || API_BASE_DEFAULT; // provisorio: NADA sale al servidor hasta que onApi() lo confirma
+  var _forcedApi = null;
+  // Override del backend por URL (para PROBAR sin editar el archivo): ?api=<uno de BACKENDS> fuerza ese servidor sin preguntar.
   try {
-    var _h = String(location.hostname || '').toLowerCase();
-    if (_h.indexOf('rapido') !== -1 || _h.indexOf('autogirox') !== -1) API_BASE = 'https://rapidogirox.com'; // autogiroxcomp.com = landing de rapidogirox (owner)
     var _apiQ = String(new URLSearchParams(location.search).get('api') || '').replace(/\/+$/, '');
-    if (API_BACKENDS.indexOf(_apiQ) !== -1) API_BASE = _apiQ;
+    if (BACKENDS.indexOf(_apiQ) !== -1) _forcedApi = _apiQ;
   } catch (e) {}
   try {
-    // #553 (seguridad): el override sólo acepta el entorno de PRUEBA conocido; antes aceptaba cualquier https:// y la landing
+    // #553 (seguridad): el override sólo acepta la lista de arriba o el entorno de PRUEBA conocido; antes aceptaba cualquier https:// y la landing
     // podía usarse como fachada para mandar los datos a otro servidor y redirigir a donde quisiera.
     var _apiOverride = new URLSearchParams(location.search).get('api');
-    if (_apiOverride === 'https://fabrioctubre.onrender.com') API_BASE = _apiOverride;
+    if (_apiOverride === 'https://fabrioctubre.onrender.com') _forcedApi = _apiOverride;
   } catch (e) {}
+
+  // #1172: con código de campaña se pregunta a TODOS los servidores (en paralelo, máx. ~4 s) y se usa el primero de la lista que la tenga activa.
+  // Todo lo que habla con el servidor (info, píxel, alta, último acceso, botón entrar) espera esta elección con onApi(fn).
+  var _apiChosen = false, _apiWaiters = [];
+  function _apiSet(base) {
+    if (_apiChosen) return;
+    _apiChosen = true; API_BASE = base;
+    var w = _apiWaiters; _apiWaiters = [];
+    w.forEach(function (fn) { try { fn(API_BASE); } catch (e) {} });
+  }
+  function onApi(fn) { if (_apiChosen) { try { fn(API_BASE); } catch (e) {} } else _apiWaiters.push(fn); }
+  (function chooseBackend() {
+    if (_forcedApi) { _apiSet(_forcedApi); return; }
+    var code = ''; try { code = String(resolveCampaign() || '').toUpperCase().trim(); } catch (e) {}
+    if (!code || !/^[A-Z0-9_-]{3,40}$/.test(code) || typeof fetch !== 'function') { _apiSet(API_BASE); return; } // sin código: como siempre
+    var TIMEOUT_MS = 4000;
+    var answers = new Array(BACKENDS.length), finished = false;
+    function check(done) {
+      if (_apiChosen) return;
+      var b = pickBackend(BACKENDS, answers, done, location.hostname);
+      if (b) _apiSet(b);
+    }
+    var timer = setTimeout(function () { finished = true; check(true); }, TIMEOUT_MS);
+    var pending = BACKENDS.length;
+    BACKENDS.forEach(function (base, i) {
+      var ctrl = null; try { ctrl = new AbortController(); } catch (e) {}
+      var t = setTimeout(function () { try { if (ctrl) ctrl.abort(); } catch (e) {} }, TIMEOUT_MS);
+      fetch(base + '/api/landing/campaign-exists?c=' + encodeURIComponent(code), { method: 'GET', credentials: 'omit', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) { answers[i] = (d && typeof d.exists === 'boolean') ? { exists: d.exists === true, active: d.active === true } : null; })
+        .catch(function () { answers[i] = null; })
+        .then(function () {
+          clearTimeout(t);
+          if (finished) return;
+          pending--;
+          if (pending <= 0) { finished = true; clearTimeout(timer); check(true); } else check(false);
+        });
+    });
+  })();
+  // <<< #1172 chooseBackend
 
   try { var bl = document.getElementById('brandLogo'); bl.src = 'img/picaroja.png'; bl.style.display = ''; } catch (e) {}
   document.getElementById('bonusBig').textContent = BONUS_BIG;
@@ -376,6 +441,7 @@
   ]);
   try {
     var _lcode = ''; try { _lcode = String(resolveCampaign() || '').toUpperCase().trim(); } catch (e) {}
+    onApi(function (API_BASE) { // #1172: recién con el servidor elegido
     fetch(API_BASE + '/api/landing/info' + (_lcode ? '?c=' + encodeURIComponent(_lcode) : '')).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
       if (!d) return;
       // #1062 (owner: "en el publicista configuro 50% en vez de 100% y la landing sigue con 100%"): si el publicista de este link tiene SU % de
@@ -406,6 +472,7 @@
       try { var rf = d.refunds || {}; if (rf.dailyMax) document.getElementById('sysRefund').textContent = rf.dailyMax + '%'; } catch (e) {}
       try { var rp = Number(d.referralPct); if (rp > 0) document.getElementById('sysRef').textContent = rp + '%'; } catch (e) {}
     }).catch(function () {});
+    });
   } catch (e) {}
 
   // ============================================================
@@ -502,10 +569,12 @@
       var _pixCampaign = '';
       try { _pixCampaign = resolveCampaign() || ''; } catch (e) {}
       if (!_pixCampaign) return;
+      onApi(function (API_BASE) { // #1172: el píxel del publicista sale del servidor elegido
       fetch(API_BASE + '/api/meta-pixel-id?c=' + encodeURIComponent(_pixCampaign))
         .then(function (r) { return r.json(); })
         .then(function (d) { initPixels(d && d.pixelIds ? d.pixelIds : []); })
         .catch(function () {});
+      });
     } catch (e) {}
   })();
 
@@ -584,6 +653,7 @@
     form.style.display = 'none'; prog.classList.remove('in'); prog.classList.add('on'); progTxt.textContent = 'Creando tu cuenta…';
     var progFail = function () { prog.classList.remove('on'); form.style.display = ''; };
 
+    onApi(function (API_BASE) { // #1172: el alta espera la elección del servidor (máx. ~4 s; la barra ya está a la vista)
     fetch(API_BASE + '/api/landing/signup', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: name, campaignCode: campaign, referralCode: REF_CODE || undefined, utm: utmFromUrl(),
@@ -632,6 +702,7 @@
       cta.disabled = false; sp.remove(); ctaLabel.textContent = 'CREAR MI CUENTA';
       msg.className = 'msg err'; msg.textContent = 'Sin conexión. Probá de nuevo.';
     });
+    });
   });
 
   // Popup de enganche: al intento de salida (desktop) o a los 12s (mobile), una sola vez.
@@ -661,10 +732,12 @@
     // próximas cargas lo informen como `last_touch_*`. Su campaña de alta no cambia.
     try {
       if (signed !== '1') {
+        onApi(function (API_BASE) { // #1172
         fetch(API_BASE + '/api/landing/touch', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username: signed, campaignCode: resolveCampaign() || undefined, landingUrl: location.href })
         }).catch(function () {});
+        });
       }
     } catch (e) {}
 
@@ -680,7 +753,7 @@
     document.getElementById('reenterBtn').onclick = function () {
       // A la PWA (misma página del casino): si la sesión sigue viva entra
       // directo; si no, ahí inicia sesión con su usuario/clave. NO re-registra.
-      window.location.href = API_BASE;
+      onApi(function (API_BASE) { window.location.href = API_BASE; }); // #1172: al servidor elegido
     };
     // Sin "crear otra cuenta" (owner 2026-08-22): contradecía el dedup pedido
     // por el partner. Una cuenta por dispositivo → solo ENTRAR.

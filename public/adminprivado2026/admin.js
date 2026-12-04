@@ -7269,6 +7269,24 @@ async function savePublicBaseUrl() {
     } catch (_) { showToast('Error de conexión', 'error'); }
 }
 window.loadPublicBaseUrl = loadPublicBaseUrl; window.savePublicBaseUrl = savePublicBaseUrl;
+// #1172: otras páginas del mismo sistema (para no repetir un código de campaña entre páginas)
+async function loadSiblingSites() {
+    try {
+        const r = await authFetch('/api/admin/sibling-sites'); if (!r.ok) return; const j = await r.json();
+        const ta = document.getElementById('sibSites'), st = document.getElementById('sibState'), b = document.getElementById('sibSaveBtn');
+        if (ta) { ta.value = j.source === 'panel' ? (j.configured || []).join('\n') : ''; ta.disabled = !j.canEdit; } if (b) b.style.display = j.canEdit ? '' : 'none';
+        if (st) st.textContent = 'Se consulta a: ' + ((j.sites || []).join(', ') || '— ninguna —') + (j.source === 'panel' ? ' (cargado acá)' : j.source === 'env' ? ' (del servidor)' : ' (por defecto)');
+    } catch (_) {}
+}
+async function saveSiblingSites() {
+    const sites = (document.getElementById('sibSites').value || '').trim();
+    try {
+        const r = await authFetch('/api/admin/sibling-sites', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sites }) });
+        const j = await r.json(); if (!r.ok) { showToast(j.error || 'No se pudo guardar', 'error'); return; }
+        showToast('Otras páginas guardadas', 'success'); loadSiblingSites();
+    } catch (_) { showToast('Error de conexión', 'error'); }
+}
+window.loadSiblingSites = loadSiblingSites; window.saveSiblingSites = saveSiblingSites;
 // #590: clave de Datos IA
 // #743 (owner): la MISMA clave protege todo lo que es Datos (Datos IA, Datos, Datos 2.0, Ingresos diarios, Usuarios con app) y SMS masivo.
 async function datosIaGate(label) {
@@ -8044,6 +8062,7 @@ window.webhookScopeChanged = webhookScopeChanged; window.webhookSave = webhookSa
 
 async function loadInstallBonusPct() {
     try { loadPublicBaseUrl(); } catch (_) {} // #589
+    try { loadSiblingSites(); } catch (_) {} // #1172
     try { loadDatosIaPin(); } catch (_) {} // #590
     try { loadRegistrationMode(); } catch (_) {} // #421
     try { loadPublisherWelcome(); } catch (_) {} // #1024
@@ -13607,6 +13626,8 @@ async function _submitCampaignFormInner() {
             const det = data.skipped.map(s => `• ${s.key} — ${s.reason}`).join('\n');
             alert(`⚠️ ${data.skipped.length} key(s) NO se agregaron (las demás sí):\n\n${det}\n\nRevisá esas y volvé a pegarlas.`);
         }
+        // #1172: alguna de las otras páginas no respondió ⇒ la campaña se creó igual, pero no se pudo confirmar que el código no esté allá.
+        if (data.siblingWarning) alert('⚠️ ' + data.siblingWarning);
         // #1048: bono de la 1ª carga de esta landing (después de crear/guardar la campaña: el servidor exige que exista)
         // #1072 (owner: "pongo 50 y sigue diciendo 100%"): si el bono NO se guardó, el cartel verde "Campaña guardada" tapaba el error al
         // instante y parecía guardado ⇒ ahora la ventana queda ABIERTA con el error en rojo. Con el código renombrado se guarda en el NUEVO.

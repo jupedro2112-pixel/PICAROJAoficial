@@ -2442,3 +2442,22 @@ perfil (un token puede ver varias en `GET /accounts`).
 - **Decisiones del owner (BUFFALOGIROX 2026-12-04, se mantienen):** un general con rollover sobre un bono activo lo pisa (1girox; acá el
   `bonusCarryOver` del #1040 le suma el resto); se aplica a toda carga manual, también las "sin transferencia".
 - Test: `node scripts/test-general-bonus.js` (recorta `_generalBonusFor` y lo corre con 1girox/DB simulados + candados).
+
+## 🌐 Landing única para varias páginas (#1172, 2026-12-04)
+
+- **Contexto:** el mismo zip corre en varias AWS, cada una con SU base y SU dominio (`SITE_URL`): picaroja.com, rapidogirox.com, picarojaok.com.
+  Una campaña existe en UNA sola. La landing de Vercel (`landing/`) es la misma para todas.
+- **Elección del servidor (landing):** lista `BACKENDS` arriba del script (orden = prioridad). Con código (`/CODIGO`, `?p=`): `GET
+  /api/landing/campaign-exists?c=` a todos en paralelo (4 s) → `pickBackend(list, answers, done, hostname)`: primero ACTIVO en orden de la lista
+  (decide antes si los de arriba ya contestaron) > primero que existe > regla del dominio (`hostBackend`: rapido/autogirox ⇒ rapidogirox.com) >
+  `BACKENDS[0]`. Sin código: regla del dominio o `BACKENDS[0]`. Todo lo que habla con el servidor va dentro de `onApi(fn)`. `?api=` sólo de la lista
+  (o el de prueba #553) y no pregunta.
+- **Endpoint:** `GET /api/landing/campaign-exists` (server.js, antes del vanity `/:code`; CORS abierto sin credenciales; `landingExistsLimiter`):
+  `Campaign.findOne({ code })` → `{ exists, active: isActive }`. Nada más.
+- **Sin códigos repetidos entre páginas:** `POST /api/admin/campaigns` llama a `_siblingCheckForCreate(code, req)` (bloque `// >>> #1172 SITIOS
+  HERMANOS` junto a `getPublicBaseUrl`): pregunta a las otras páginas (`Config['siblingSites']` > env `SIBLING_SITES` > default, sin el dominio
+  propio) → 409 "Ese código ya existe en <dominio>: usá otro." / sin respuesta en 4 s ⇒ crea igual con `siblingWarning`. Panel: tarjeta 🔗 Otras
+  páginas (`/api/admin/sibling-sites`, sólo admin general). Si igual queda un código en dos páginas, gana la primera de `BACKENDS`.
+- **Página nueva:** una línea en `BACKENDS` (y volver a subir la landing) + env `SITE_URL` en su AWS + sumarla en 🔗 Otras páginas / `SIBLING_SITES`
+  si las demás no usan el default.
+- Test: `node scripts/test-landing-multisite.js`.

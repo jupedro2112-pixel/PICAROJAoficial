@@ -11,11 +11,18 @@ con título, barra de progreso y entrada DIRECTA a la sesión (sin pantalla de c
 archivos reales, `img/` incluido). ⚠️ NO subir el `vercel.json`/`blank.html` del zip original: mandaban a una página en blanco a todo visitante fuera de Argentina (y a quien
 entra por VPN/Tor, como el owner desde Tails). Se sacaron el 2026-10-19 (#543).
 
-**#1136: dos páginas.** La misma landing sirve para picaroja.com y rapidogirox.com: si el dominio de la landing tiene "rapido" usa
-rapidogirox.com; si no, `API_BASE_DEFAULT`. Para la segunda página se puede subir una copia con `API_BASE_DEFAULT = 'https://rapidogirox.com'`.
+**#1172: una sola landing para TODAS las páginas.** Arriba del script está la lista `BACKENDS` (en orden de prioridad):
+`['https://picaroja.com', 'https://rapidogirox.com', 'https://picarojaok.com']`. Con código de campaña en el link (`landing.com/PR500`, `?p=`),
+la landing pregunta a TODOS a la vez `GET /api/landing/campaign-exists?c=PR500` (máx. 4 s) y usa el PRIMERO de la lista que la tenga ACTIVA;
+si ninguno, el primero que la tenga (aunque inactiva); si no, la regla vieja del dominio ("rapido" / "autogirox" ⇒ rapidogirox.com); si no, el
+primero de la lista. Sin código: como antes (regla del dominio o el primero). Info, píxel, alta, último acceso y "Entrar" esperan esa elección.
+`?api=` sólo acepta un dominio de `BACKENDS` (o el entorno de prueba de #553) y fuerza ese servidor sin preguntar.
+**Página nueva = una línea en `BACKENDS`** + env `SITE_URL` en su AWS + sumarla en el panel (🔗 Otras páginas) de las demás. Ya NO hace falta
+una copia de la landing por página (`landing-rapidogirox.zip` queda obsoleto: el mismo archivo sirve en los dos dominios de Vercel).
 
 Antes de subir, revisá en `index.html`:
-- `API_BASE_DEFAULT` = `https://picaroja.com` (backend real de PICA ROJA, #570). NO `vipcargas.com` (es VIPCARGAS, otra página) ni
+- `BACKENDS` = los dominios reales (el primero = `API_BASE_DEFAULT`, hoy `https://picaroja.com`, backend real de PICA ROJA, #570). NO `vipcargas.com` (es VIPCARGAS, otra página) ni
   `chat1girox.com` ni el host `.elasticbeanstalk.com` (sólo HTTP).
-- Ese dominio tiene que tener el dominio de la landing en `ALLOWED_ORIGINS` (CORS), si no el registro falla en el navegador.
+- CORS: `/api/landing/*` (incluido `campaign-exists`) ya está abierto a cualquier origen sin credenciales; no hace falta tocar `ALLOWED_ORIGINS`.
+- Cada servidor de `BACKENDS` tiene que tener el deploy del #1172 (si no, `campaign-exists` da 404 ⇒ cuenta como "no la tiene").
 - `BONUS_BIG` / `BONUS_SUB`: la oferta REAL (misma que ve el usuario; Meta penaliza el cloaking).

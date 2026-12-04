@@ -1061,6 +1061,16 @@ document.addEventListener('change', function (ev) {
                                 <span id="pbuState" style="font-size:11.5px;color:#9ab;"></span>
                             </div>
                         </div>
+                        <!-- #1172 (owner): el mismo sistema en varias páginas (cada AWS con su base). Al crear una campaña se pregunta a estas si el código ya existe. -->
+                        <div class="cbu-form" id="siblingSitesForm" style="margin-bottom:14px;">
+                            <h3 style="margin:0 0 6px;">🔗 Otras páginas del mismo sistema</h3>
+                            <p style="color:#aaa;font-size:12px;line-height:1.5;margin:0 0 8px;">La landing única elige el servidor por el código de campaña, así que un código no puede estar en dos páginas. Al crear una campaña se les pregunta a estas si ya lo tienen (si una no responde en 4 s, se crea igual con un aviso). Una por línea o separadas por coma, con https://. La de este servidor se saltea sola. Vacío = la lista por defecto.</p>
+                            <textarea id="sibSites" rows="3" placeholder="https://picaroja.com&#10;https://rapidogirox.com&#10;https://picarojaok.com" style="width:100%;resize:vertical;"></textarea>
+                            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:6px;">
+                                <button class="btn-primary btn-small" id="sibSaveBtn" onclick="saveSiblingSites()"><span class="icon icon-save"></span> Guardar</button>
+                                <span id="sibState" style="font-size:11.5px;color:#9ab;"></span>
+                            </div>
+                        </div>
                         <!-- #590 (owner): clave propia para Datos IA -->
                         <div class="cbu-form" id="datosPinForm" style="margin-bottom:14px;">
                             <h3 style="margin:0 0 6px;">🔒 Clave de Datos IA</h3>

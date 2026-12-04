@@ -38,7 +38,7 @@ notificaciones push (FCM).
 
 **Stack:** Node 20 · Express · MongoDB (Atlas) · Mongoose · Socket.IO (+ Redis adapter
 para multi-instancia en AWS EB) · Firebase Admin (FCM) · AWS SNS (SMS OTP).
-Deploy: AWS Elastic Beanstalk (despliegue INMUTABLE sin caída, `.ebextensions/01-sin-caidas.config`, #1083 — no sacarlo). **El MISMO zip corre en DOS AWS (#1136): picaroja.com y rapidogirox.com**; cada uno con env `SITE_URL` (su dominio). Un link absoluto NUEVO que vea el cliente sale de `getPublicBaseUrl()` o, si responde a un pedido, de `_reqSiteUrl(req)`; nunca picaroja.com fijo. **Dominio público de ESTE backend: picaroja.com** (#570; vipcargas.com es OTRA página, VIPCARGAS).
+Deploy: AWS Elastic Beanstalk (despliegue INMUTABLE sin caída, `.ebextensions/01-sin-caidas.config`, #1083 — no sacarlo). **El MISMO zip corre en VARIAS AWS (#1136/#1172): picaroja.com, rapidogirox.com y (próxima) picarojaok.com**; cada uno con env `SITE_URL` (su dominio). Un link absoluto NUEVO que vea el cliente sale de `getPublicBaseUrl()` o, si responde a un pedido, de `_reqSiteUrl(req)`; nunca picaroja.com fijo. **Dominio público de ESTE backend: picaroja.com** (#570; vipcargas.com es OTRA página, VIPCARGAS).
 Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: jupedro2112-pixel.
 
 ## Estructura
@@ -258,6 +258,10 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
   acoplada a `USERS_LIST_FIELDS` del backend (columna nueva ⇒ sumar campo al select).
   Detalle completo de trampas en `docs/ARCHITECTURE.md` §7.
 
+- **Landing ÚNICA para todas las páginas (#1172):** la landing de Vercel elige el servidor por el código de campaña (`GET /api/landing/campaign-exists`
+  en cada uno; gana el primero de `BACKENDS` que la tenga activa). **Página nueva = agregarla a `BACKENDS` en `landing/index.html` (y volver a subir
+  la landing) + env `SITE_URL` en su AWS + `siblingSites`** (panel 🔗 Otras páginas / env `SIBLING_SITES`, para que el alta de campaña no repita códigos).
+  Todo uso nuevo de `API_BASE` en la landing va dentro de `onApi(fn)`. Test: `node scripts/test-landing-multisite.js`.
 - **Landing de pauta en el repo (#224):** `public/landing/index.html` servida en `GET /l/:code` (y `/ingreso` = campaña
   orgánica `INGRESO` que crea el boot, #306; `/l/demo` = vista previa sin cuentas); el alta
   crea el usuario en TODAS las plataformas con API conectada. **Plataforma fija (#225):**

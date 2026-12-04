@@ -15814,3 +15814,42 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
 - Validado: `node --check` (server.js, admin-sw.js, tests tocados), sin funciones duplicadas, `scripts/test-general-bonus.js` 92 OK, y 41 de 44
   `scripts/test-*.js` OK; fallan los mismos 3 que ya fallaban antes (`test-server-boot` sin JWT_SECRET, `test-sorteos-front`,
   `test-sorteos-server`). **NO probado contra 1girox ni con una carga real.**
+
+### 1172. 🌐 Una sola landing para TODAS las páginas: el servidor sale del código de campaña (picaroja.com · rapidogirox.com · picarojaok.com) — panel v329
+- Owner: "la MISMA landing y el mismo dominio tienen que funcionar para todos los servidores; el servidor lo elige el código del publicista del link
+  (`landing.com/PR500`)". Cada campaña existe en UNA sola página (cada AWS tiene su base). Hasta ahora (#1136-c/d) la landing elegía por el dominio
+  ("rapido"/"autogirox" ⇒ rapidogirox.com) y había que subir una copia por página.
+- **Backend:** `GET /api/landing/campaign-exists?c=CODIGO` → `{ exists, active }` (público, sólo dos booleanos, CORS abierto sin credenciales como el
+  resto de `/api/landing/*`, límite propio `landingExistsLimiter` 60/min por IP — env `LANDING_EXISTS_MAX_PER_IP_MIN` — + el general). Busca igual que el
+  alta de la landing (`Campaign.findOne({ code })` en mayúsculas; activa = `isActive`), sin el atajo por slug del vanity. Va ANTES del `/:code`.
+- **Landing (`landing/index.html`):** lista ÚNICA `BACKENDS` arriba del script (orden = prioridad). Con código: pregunta a todos en paralelo (4 s máx.,
+  `AbortController` + timer global) y usa el PRIMERO de la lista que diga activa — decide apenas es seguro (no espera a los de más abajo si uno de
+  arriba ya dijo activa); si ninguno, el primero que la tenga aunque inactiva; si no, la regla vieja del dominio (rapido/autogirox ⇒ rapidogirox.com);
+  si no, el primero de la lista. Sin código: igual que antes. La elección es `pickBackend` (función pura entre marcadores `// >>> #1172` para el test).
+  Info, píxel de Meta, alta, último acceso (#1169), botón "Entrar" y el chequeo #553 de la redirección esperan la elección (`onApi(fn)`): nada sale
+  al servidor antes. `?api=` sólo acepta un dominio de `BACKENDS` (o el de prueba de #553) y fuerza ese servidor sin preguntar.
+- **Panel — no repetir códigos entre páginas:** al CREAR una campaña (`POST /api/admin/campaigns`), después del duplicado en la base propia, se pregunta
+  a las OTRAS páginas (`_siblingCheckForCreate` → `campaign-exists` de cada una, en paralelo, 4 s). Si alguna la tiene (activa o no) ⇒ 409 "Ese código
+  ya existe en <dominio>: usá otro." Si alguna no contesta, se crea igual y vuelve `siblingWarning` (el panel lo muestra con un `alert`). El código de
+  una campaña es inmutable (no hay renombrado que chequear). Lista de páginas: tarjeta **🔗 Otras páginas del mismo sistema** (Configuración, al lado de
+  🌐 Página de la app; sólo admin general; `GET/POST /api/admin/sibling-sites`, `Config['siblingSites']`) > env `SIBLING_SITES` (coma) > default
+  (las 3 de arriba); siempre sin el dominio propio (`SITE_URL` y `_reqSiteUrl(req)`).
+- **Pregunta del owner: "si usa el mismo publicista, ¿en cuál crea?"** → El panel ya no deja repetir un código entre páginas. Si igual pasa (un duplicado
+  VIEJO de antes de este cambio, o una página que no respondió al crearla), **gana la primera página de la lista `BACKENDS` de la landing** que la tenga
+  activa (hoy picaroja.com > rapidogirox.com > picarojaok.com). Ojo: `INGRESO` existe en TODAS (se crea sola al arrancar), pero es la entrada
+  `/ingreso` del propio servidor, no un link de la landing de Vercel.
+- Tests: `scripts/test-landing-multisite.js` nuevo (65 casos en frío: `pickBackend`, la elección completa con fetch simulado — colgados, caídos,
+  `?api=` —, que todo uso de API_BASE esté dentro de `onApi`, el endpoint ejecutado con Campaign simulado, orden antes del `/:code` y TDZ, y el chequeo
+  de páginas hermanas con conflicto / timeout / HTML / 500). `node --check` en lo tocado, sin funciones duplicadas, y todos los `scripts/test-*.js` OK
+  salvo los 3 que ya fallaban (`test-server-boot` sin JWT_SECRET — carga OK —, `test-sorteos-front`, `test-sorteos-server`). **NO probado en un
+  navegador real ni contra los servidores reales.**
+- **Checklist de deploy (owner):**
+  1. Deployar este zip en las DOS AWS actuales (picaroja.com y rapidogirox.com) ANTES de subir la landing.
+  2. En la AWS nueva: env **`SITE_URL=https://picarojaok.com`** (+ lo de siempre de una página nueva). Deployar el mismo zip.
+  3. Recién después, **volver a subir la carpeta `landing/` a Vercel** (en TODOS los proyectos/dominios de la landing: grupospicaroja.com,
+     www.autogiroxcomp.com…; ya es el mismo archivo para todos, `landing-rapidogirox.zip` quedó obsoleto).
+  4. Opcional: si el dominio de la landing es otro que grupospicaroja / autogirox, no hace falta nada (el CORS de `/api/landing/*` está abierto).
+  5. Si alguna página usa otro dominio que el default, cargar la lista en 🔗 Otras páginas del panel de CADA página (o `SIBLING_SITES`).
+- **Límites / riesgos:** el endpoint dice a cualquiera si un código de campaña existe (los códigos ya viajan en links públicos; límite por IP). Si
+  Cloudflare de alguna página bloquea el pedido servidor-a-servidor, el panel crea con aviso (no rechaza). Con un servidor caído la landing tarda hasta
+  4 s en elegir si el código no está en uno de arriba que conteste. Mientras picarojaok.com no exista, su consulta falla rápido (DNS) o a los 4 s.

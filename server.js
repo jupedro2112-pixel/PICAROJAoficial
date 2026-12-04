@@ -1012,7 +1012,7 @@ app.use((req, res, next) => {
   // landings puente en dominios/hosts rotables (Vercel, Cloudflare, etc.)
   // funcionen sin agregar cada uno a ALLOWED_ORIGINS ni redeployar. Reflejamos
   // el origin (no `*`) y NO mandamos Allow-Credentials: la landing no usa cookies.
-  if (req.path === '/api/landing/signup' || req.path === '/api/landing/info' || req.path === '/api/meta-pixel-id' || req.path === '/api/landing/touch') { // #1169: + touch (último acceso) // #553: + info (plataformas, %, modo) para la landing de Vercel · #797: + píxel de Meta
+  if (req.path === '/api/landing/signup' || req.path === '/api/landing/info' || req.path === '/api/meta-pixel-id' || req.path === '/api/landing/touch' || req.path === '/api/landing/campaign-exists') { // #1172: + campaign-exists (la landing elige el servidor) // #1169: + touch (último acceso) // #553: + info (plataformas, %, modo) para la landing de Vercel · #797: + píxel de Meta
     res.header('Access-Control-Allow-Origin', req.headers.origin || '*');
     res.header('Vary', 'Origin');
     res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -1635,6 +1635,33 @@ app.get('/api/landing/info', async (req, res) => {
     let services = []; try { services = await _landingServices(); if (!(await _referralsEnabled())) services = services.filter((x) => x && x.id !== 'referidos'); } catch (_) {} // #555 · #1039
     res.json({ registerInviteText: await renderSystemCommand('/sys_register_invite', REGISTER_INVITE_DEFAULT, {}), /* #748 */ registerClosedText: await renderSystemCommand('/sys_register_closed', REGISTER_CLOSED_DEFAULT, {}), /* #993 */ baseUrl: getPublicBaseUrl(), platforms: plats, refunds, minDepositArs, withdrawMinArs, refundPromo, registrationMode: await getRegistrationMode(), referralPct: (await _referralsEnabled()) ? referralPct : null, referralsEnabled: await _referralsEnabled(), soon: await renderSystemCommand('/sys_entry_soon', ENTRY_SOON_DEFAULT, {}), /* #1039 */ welcome, entryLogin: await getConfig('entryLogin', false) === true, quickEntrySms: (await getConfig('quickEntrySms', true)) === true && (await getSmsEnabled()), /* #1023 */ smsEnabled: await getSmsEnabled(), services }); // #421/#424/#530/#538/#541/#555
   } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+
+// #1172 (owner: "la MISMA landing y dominio para todos los servidores; el servidor sale del código de campaña"): la landing de Vercel pregunta a
+// CADA servidor (picaroja.com, rapidogirox.com, picarojaok.com…) si la campaña existe y usa el primero de su lista que diga activa. Público, sin
+// datos sensibles (sólo dos booleanos), CORS abierto como el resto de /api/landing/*, límite por IP propio. Busca IGUAL que el alta de la landing
+// (`Campaign.findOne({ code })` con el código en mayúsculas; activa = `isActive`), sin el atajo por slug del publicista del vanity /:code.
+// También lo usan los OTROS servidores al crear una campaña (`_siblingCampaignCheck`) para no repetir un código entre páginas. ANTES del /:code.
+const landingExistsLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: Number(process.env.LANDING_EXISTS_MAX_PER_IP_MIN || 60),
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: makeRateStore('landing-exists'),
+  message: { error: 'Demasiadas solicitudes' }
+});
+app.get('/api/landing/campaign-exists', landingExistsLimiter, async (req, res) => {
+  try {
+    const raw = req.query ? req.query.c : '';
+    const code = String(Array.isArray(raw) ? raw[0] : (raw == null ? '' : raw)).toUpperCase().trim();
+    if (!/^[A-Z0-9_-]{3,40}$/.test(code)) return res.json({ exists: false, active: false });
+    const c = await Campaign.findOne({ code }).select('isActive').lean();
+    res.setHeader('Cache-Control', 'public, max-age=30');
+    res.json({ exists: !!c, active: !!(c && c.isActive) });
+  } catch (e) {
+    logger.warn(`[landing-campaign-exists] ${e.message}`);
+    res.status(500).json({ error: 'Error del servidor' });
+  }
 });
 
 // #529 (réplica #168): link de referido /linkreferido?ref=CODE → /?ref=CODE (la PWA lee ?ref= en la raíz). ANTES del vanity /:code.
@@ -8466,6 +8493,29 @@ app.post('/api/admin/public-base-url', authMiddleware, adminMiddleware, async (r
     await _loadPublicBaseUrlOverride(); _resetRenderedHtmlCaches();
     logger.info(`[public-base-url] ${url || '(default)'} por ${req.user.username}`);
     res.json({ success: true, url: getPublicBaseUrl(), source: _publicBaseUrlOverride ? 'panel' : (process.env.PUBLIC_BASE_URL ? 'env' : 'default') });
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+// #1172: Otras páginas (mismo sistema en otras AWS) a las que se les pregunta si un código de campaña ya existe antes de crearlo.
+// Panel (Config['siblingSites']) > env SIBLING_SITES > default; siempre sin el dominio de ESTE servidor. Editar: sólo admin general.
+app.get('/api/admin/sibling-sites', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    const cfg = await _siblingConfigured();
+    res.json({ success: true, configured: cfg.list, source: cfg.source, sites: _siblingExcludeOwn(cfg.list, req), own: Array.from(_siblingOwnHosts(req)), canEdit: req.user.role === 'admin' });
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.post('/api/admin/sibling-sites', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    if (req.user.role !== 'admin') return res.status(403).json({ error: 'Solo el administrador general.' });
+    const raw = req.body ? req.body.sites : '';
+    const tokens = (Array.isArray(raw) ? raw : String(raw == null ? '' : raw).split(/[\s,;]+/)).map((x) => String(x == null ? '' : x).trim()).filter(Boolean);
+    const bad = tokens.filter((t) => !_siblingNorm(t));
+    if (bad.length) return res.status(400).json({ error: 'Dominio inválido: ' + bad.slice(0, 3).join(', ') + '. Poné cada dominio con https:// y sin rutas (ej: https://rapidogirox.com).' });
+    const list = _siblingParseList(tokens);
+    if (list.length > 20) return res.status(400).json({ error: 'Máximo 20 páginas.' });
+    await Config.set('siblingSites', list.length ? list : null, req.user.username);
+    logger.info(`[sibling-sites] ${list.length ? list.join(', ') : '(default)'} por ${req.user.username}`);
+    const cfg = await _siblingConfigured();
+    res.json({ success: true, configured: cfg.list, source: cfg.source, sites: _siblingExcludeOwn(cfg.list, req), own: Array.from(_siblingOwnHosts(req)) });
   } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
 });
 // #1024 (owner): Configuración → 🆕 NUEVO → bono de bienvenida (1ª carga) y tope POR PUBLICISTA. Vacío = el general.
@@ -15595,6 +15645,81 @@ function _reqSiteUrl(req) {
   } catch (_) {}
   return getPublicBaseUrl();
 }
+// >>> #1172 SITIOS HERMANOS (el test scripts/test-landing-multisite.js corta este bloque: mantener los marcadores)
+// El MISMO zip corre en varias AWS (cada una con SU base y SU dominio). La landing única de Vercel elige el servidor por el código de campaña;
+// para que un código no exista en DOS páginas, al CREAR una campaña se les pregunta a las otras (GET /api/landing/campaign-exists).
+const SIBLING_SITES_DEFAULT = ['https://picaroja.com', 'https://rapidogirox.com', 'https://picarojaok.com'];
+const SIBLING_CHECK_TIMEOUT_MS = 4000;
+function _siblingNorm(v) {
+  const s = String(v == null ? '' : v).trim().replace(/\/+$/, '').toLowerCase();
+  return /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(s) ? s : null;
+}
+function _siblingHost(u) { return String(u || '').replace(/^https:\/\//i, '').replace(/^www\./i, '').toLowerCase(); }
+function _siblingParseList(v) {
+  const arr = Array.isArray(v) ? v : String(v == null ? '' : v).split(/[\s,;]+/);
+  const out = [];
+  for (const x of arr) { const n = _siblingNorm(x); if (n && !out.includes(n)) out.push(n); }
+  return out;
+}
+async function _siblingConfigured() {
+  let v = null; try { v = await getConfig('siblingSites', null); } catch (_) { v = null; }
+  const panel = _siblingParseList(v);
+  if (panel.length) return { list: panel, source: 'panel' };
+  const env = _siblingParseList(process.env.SIBLING_SITES || '');
+  if (env.length) return { list: env, source: 'env' };
+  return { list: SIBLING_SITES_DEFAULT.slice(), source: 'default' };
+}
+// Dominio(s) de ESTE servidor: env SITE_URL y el dominio desde el que se abrió el panel (`_reqSiteUrl`, que sin dominio real cae al de siempre).
+// Preguntarse a sí mismo no rompe nada (el código ya se buscó en la base propia antes), sólo suma un pedido.
+function _siblingOwnHosts(req) {
+  const own = new Set();
+  let a = null, b = null;
+  try { a = _siteUrlEnv(); } catch (_) {}
+  try { b = req ? _reqSiteUrl(req) : null; } catch (_) {}
+  [a, b].forEach((u) => { const n = _siblingNorm(u); if (n) own.add(_siblingHost(n)); });
+  return own;
+}
+function _siblingExcludeOwn(list, req) {
+  const own = _siblingOwnHosts(req);
+  return (list || []).filter((u) => !own.has(_siblingHost(u)));
+}
+// Pregunta en PARALELO a cada sitio; `getter(url)` → { status, data }. Nunca tarda más que el timeout (+ margen) aunque un sitio cuelgue.
+async function _siblingCampaignCheck(code, sites, getter, timeoutMs) {
+  const tmo = Number(timeoutMs) > 0 ? Number(timeoutMs) : SIBLING_CHECK_TIMEOUT_MS;
+  const ask = async (site) => {
+    let timer = null;
+    try {
+      const r = await Promise.race([
+        Promise.resolve().then(() => getter(site + '/api/landing/campaign-exists?c=' + encodeURIComponent(code), tmo)),
+        new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), tmo + 500); }) // se limpia en el finally
+      ]);
+      const d = r && r.data;
+      if (!r || r.status !== 200 || !d || typeof d !== 'object' || typeof d.exists !== 'boolean') return { site, ok: false };
+      return { site, ok: true, exists: d.exists, active: d.active === true };
+    } catch (_) {
+      return { site, ok: false };
+    } finally { if (timer) clearTimeout(timer); }
+  };
+  const results = await Promise.all((sites || []).map(ask));
+  return {
+    conflicts: results.filter((x) => x.ok && x.exists).map((x) => x.site),
+    unanswered: results.filter((x) => !x.ok).map((x) => x.site),
+    results
+  };
+}
+async function _siblingCheckForCreate(code, req, getter) {
+  const cfg = await _siblingConfigured();
+  const sites = _siblingExcludeOwn(cfg.list, req);
+  if (!sites.length) return { conflict: null, warning: null, sites };
+  const get = getter || ((url, tmo) => require('axios').get(url, { timeout: tmo, maxRedirects: 3, validateStatus: () => true, headers: { Accept: 'application/json', 'User-Agent': 'PicaRoja-SiblingCheck/1.0' } }).then((r) => ({ status: r.status, data: r.data })));
+  const r = await _siblingCampaignCheck(code, sites, get);
+  const conflict = r.conflicts.length ? _siblingHost(r.conflicts[0]) : null;
+  const warning = (!conflict && r.unanswered.length)
+    ? `No pude confirmar con ${r.unanswered.map(_siblingHost).join(', ')} (no respondió): la campaña se creó igual; revisá que el código ${code} no exista allá.`
+    : null;
+  return { conflict, warning, sites, unanswered: r.unanswered };
+}
+// <<< #1172 SITIOS HERMANOS
 async function _loadPublicBaseUrlOverride() {
   try { const v = await getConfig('publicBaseUrl', null); _publicBaseUrlOverride = (typeof v === 'string' && /^https:\/\/[^\s/]+$/i.test(v.trim())) ? v.trim().replace(/\/$/, '') : null; } catch (_) { _publicBaseUrlOverride = null; }
 }
@@ -21649,6 +21774,20 @@ app.post('/api/admin/campaigns', authMiddleware, adminMiddleware, async (req, re
     if (existing) {
       return res.status(409).json({ error: 'Ya existe una campaña con ese código' });
     }
+    // #1172: el código tampoco puede existir en OTRA página (la landing única elige el servidor por el código). Un hermano que no contesta
+    // en ~4 s no frena el alta: se crea igual y vuelve un aviso para el panel.
+    let siblingWarning = null;
+    try {
+      const sib = await _siblingCheckForCreate(normalizedCode, req);
+      if (sib.conflict) {
+        logger.warn(`[admin/campaigns POST] código ${normalizedCode} rechazado: ya existe en ${sib.conflict} (pedido de ${req.user.username})`);
+        return res.status(409).json({ error: `Ese código ya existe en ${sib.conflict}: usá otro.`, siblingConflict: sib.conflict });
+      }
+      siblingWarning = sib.warning;
+    } catch (e) {
+      siblingWarning = 'No pude consultar a las otras páginas: la campaña se crea igual, revisá que ese código no exista allá.';
+      logger.warn(`[admin/campaigns POST] chequeo de páginas hermanas falló: ${e.message}`);
+    }
 
     const created = await Campaign.create({
       id: uuidv4(),
@@ -21675,7 +21814,7 @@ app.post('/api/admin/campaigns', authMiddleware, adminMiddleware, async (req, re
     delete out.giroxApiKeysExtra;
     delete out.jugayganaPassword;
     out.hasJugayganaCreds = !!pubApiKey;
-    res.status(201).json({ campaign: out, skipped: pubSkipped });
+    res.status(201).json({ campaign: out, skipped: pubSkipped, siblingWarning }); // #1172
   } catch (err) {
     logger.error(`[admin/campaigns POST] ${err.message}`);
     res.status(500).json({ error: 'Error del servidor' });
