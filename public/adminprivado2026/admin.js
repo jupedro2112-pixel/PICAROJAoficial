@@ -7282,7 +7282,7 @@ async function saveSiblingSites() {
     const sites = (document.getElementById('sibSites').value || '').trim();
     try {
         const r = await authFetch('/api/admin/sibling-sites', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sites }) });
-        const j = await r.json(); if (!r.ok) { showToast(j.error || 'No se pudo guardar', 'error'); return; }
+        const j = await r.json(); if (!r.ok) { showToast(escapeHtml(j.error || 'No se pudo guardar'), 'error'); return; } // #1172b: showToast usa innerHTML
         showToast('Otras páginas guardadas', 'success'); loadSiblingSites();
     } catch (_) { showToast('Error de conexión', 'error'); }
 }

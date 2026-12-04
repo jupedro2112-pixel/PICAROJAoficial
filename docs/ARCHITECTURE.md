@@ -2460,4 +2460,10 @@ perfil (un token puede ver varias en `GET /accounts`).
   páginas (`/api/admin/sibling-sites`, sólo admin general). Si igual queda un código en dos páginas, gana la primera de `BACKENDS`.
 - **Página nueva:** una línea en `BACKENDS` (y volver a subir la landing) + env `SITE_URL` en su AWS + sumarla en 🔗 Otras páginas / `SIBLING_SITES`
   si las demás no usan el default.
+- **#1172b:** prioridad = `orderBackends` (la página del dominio de la landing, rapido/autogirox, va PRIMERA; si no, `BACKENDS`). Una elección sin
+  ningún "activa" es PROVISORIA (`pickIsSure`): si el alta da "Código de pauta inválido", `repickApi` pregunta de nuevo UNA vez y `doSignup` reintenta
+  ahí. `localStorage.girox_signed` = `[{ base, username }]` (POR página; valor viejo = la página del dominio o `BACKENDS[0]`): el cartel "Ya tenés tu
+  cuenta", `/api/landing/touch` y "Entrar" corren dentro de `onApi` sólo con registro en el servidor elegido. Servidor: `campaign-exists` con
+  `no-store` y límite 300/min por IP; `_siblingOwnHosts` = `SITE_URL` + Host real (nunca el fallback de `getPublicBaseUrl`); pedidos a las otras con
+  `maxRedirects: 0`, sin TLDs internos; `POST /api/admin/sibling-sites` sólo el dueño (`OWNER_ONLY_MUTATIONS`). `INGRESO` existe en todas las páginas.
 - Test: `node scripts/test-landing-multisite.js`.

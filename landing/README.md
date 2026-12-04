@@ -17,6 +17,9 @@ la landing pregunta a TODOS a la vez `GET /api/landing/campaign-exists?c=PR500` 
 si ninguno, el primero que la tenga (aunque inactiva); si no, la regla vieja del dominio ("rapido" / "autogirox" ⇒ rapidogirox.com); si no, el
 primero de la lista. Sin código: como antes (regla del dominio o el primero). Info, píxel, alta, último acceso y "Entrar" esperan esa elección.
 `?api=` sólo acepta un dominio de `BACKENDS` (o el entorno de prueba de #553) y fuerza ese servidor sin preguntar.
+#1172b: si el dominio de la landing tiene "rapido"/"autogirox", rapidogirox.com va PRIMERO en la prioridad. Si la elección fue un plan B (nadie dijo
+"activa" a tiempo) y el alta da "Código de pauta inválido", se pregunta de nuevo una vez y se reintenta. "Ya tenés tu cuenta" es POR página
+(`girox_signed` guarda `[{ base, username }]`).
 **Página nueva = una línea en `BACKENDS`** + env `SITE_URL` en su AWS + sumarla en el panel (🔗 Otras páginas) de las demás. Ya NO hace falta
 una copia de la landing por página (`landing-rapidogirox.zip` queda obsoleto: el mismo archivo sirve en los dos dominios de Vercel).
 

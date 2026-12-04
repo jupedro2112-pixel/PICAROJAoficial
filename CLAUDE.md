@@ -261,7 +261,8 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
 - **Landing ÚNICA para todas las páginas (#1172):** la landing de Vercel elige el servidor por el código de campaña (`GET /api/landing/campaign-exists`
   en cada uno; gana el primero de `BACKENDS` que la tenga activa). **Página nueva = agregarla a `BACKENDS` en `landing/index.html` (y volver a subir
   la landing) + env `SITE_URL` en su AWS + `siblingSites`** (panel 🔗 Otras páginas / env `SIBLING_SITES`, para que el alta de campaña no repita códigos).
-  Todo uso nuevo de `API_BASE` en la landing va dentro de `onApi(fn)`. Test: `node scripts/test-landing-multisite.js`.
+  Todo uso nuevo de `API_BASE` en la landing va dentro de `onApi(fn)`; lo guardado en el navegador va POR servidor (`girox_signed` = `[{ base, username }]`,
+  #1172b). Test: `node scripts/test-landing-multisite.js`.
 - **Landing de pauta en el repo (#224):** `public/landing/index.html` servida en `GET /l/:code` (y `/ingreso` = campaña
   orgánica `INGRESO` que crea el boot, #306; `/l/demo` = vista previa sin cuentas); el alta
   crea el usuario en TODAS las plataformas con API conectada. **Plataforma fija (#225):**

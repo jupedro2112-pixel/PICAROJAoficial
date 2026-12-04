@@ -15853,3 +15853,38 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
 - **Límites / riesgos:** el endpoint dice a cualquiera si un código de campaña existe (los códigos ya viajan en links públicos; límite por IP). Si
   Cloudflare de alguna página bloquea el pedido servidor-a-servidor, el panel crea con aviso (no rechaza). Con un servidor caído la landing tarda hasta
   4 s en elegir si el código no está en uno de arriba que conteste. Mientras picarojaok.com no exista, su consulta falla rápido (DNS) o a los 4 s.
+
+### 1172b. Landing única — correcciones de la auditoría independiente del #1172 — panel v330
+- **M1 — "ya me registré" por servidor:** con UNA landing para todas las páginas, `localStorage.girox_signed` era compartido: quien se registró en
+  picaroja y abría una campaña de rapidogirox veía "Ya tenés tu cuenta", "Entrar" lo mandaba a la página equivocada y `/api/landing/touch` mandaba su
+  usuario a OTRO servidor (podía marcar `lastTouch*` a otro jugador con el mismo nombre). Ahora se guarda `[{ base, username }, …]` (una entrada por
+  página, `signedAdd`) y el cartel, el último acceso y "Entrar" corren DENTRO de `onApi`, sólo si hay registro para el servidor elegido
+  (`signedFor`). Un valor viejo (sólo el usuario o `'1'`) es de la página que la landing usaba antes: `hostBackend(dominio)` o `BACKENDS[0]`. El alta
+  tampoco crea otra cuenta si ya hay registro para ese servidor. (El cartel aparece cuando termina la elección, hasta 4 s, en vez de al instante.)
+- **M2 — elección provisoria:** si nadie dijo "activa" a tiempo (timeout, 429, sólo inactiva), la elección queda PROVISORIA (`pickIsSure`). Si el alta
+  devuelve 400 "Código de pauta inválido o inactivo" con elección provisoria, se pregunta de nuevo UNA vez (`repickApi`, elección fresca) y, si cambia
+  de servidor o ahora es segura, se reintenta el alta ahí (`doSignup(nb, false)`, con el chequeo #553 de la redirección contra el servidor nuevo).
+  Info y píxel ya cargados no se rehacen. `LANDING_EXISTS_MAX_PER_IP_MIN` por defecto 300/min (CGNAT: muchos celulares detrás de una IP).
+- **B1:** si el dominio de la landing es de una página (rapido/autogirox ⇒ rapidogirox.com), esa va PRIMERA en la prioridad (`orderBackends`): un
+  código repetido de antes, en la landing de autogirox, sigue yendo a rapidogirox como en #1136. **`INGRESO` existe en TODOS los servidores** (se crea
+  solo al arrancar; es la entrada `/ingreso` de cada uno): por la landing de Vercel con /INGRESO gana el primero de la prioridad. No se agregó un
+  listado de códigos repetidos (no es trivial: habría que preguntar campaña por campaña a cada página); para revisar uno a mano:
+  `curl -s 'https://<página>/api/landing/campaign-exists?c=CODIGO'` en cada página.
+- **B2:** `_siblingOwnHosts` sólo saltea `SITE_URL` y el Host REAL del pedido si es un dominio público. Ya no usa `_reqSiteUrl` (que sin SITE_URL caía a
+  picaroja.com en cualquier servidor y, desde rapidogirox abierto por el host de AWS, dejaba de preguntarle a picaroja). Preguntarse a sí mismo no rompe nada.
+- **B4:** el pedido a las otras páginas va con `maxRedirects: 0` (una redirección = "sin respuesta" ⇒ aviso) y `_siblingNorm` rechaza TLDs internos
+  (`.local .internal .localhost .lan .home .corp`).
+- **B5:** `POST /api/admin/sibling-sites` en `OWNER_ONLY_MUTATIONS` (sólo el dueño del panel, `PANEL_OWNER`); la tarjeta sólo deja editar al dueño.
+- **B7:** `campaign-exists` con `Cache-Control: no-store` (que Cloudflare no guarde un `exists:false` viejo).
+- **B8:** el 400 de `sibling-sites` limpia lo que escribió el usuario antes de devolverlo y el panel lo muestra con `escapeHtml` (showToast usa innerHTML).
+- **B3 — Cloudflare entre servidores (sin cambio de código), sumar al checklist de deploy del #1172:** desde CADA AWS (ssh a la instancia de EB), probar
+  a las otras:
+  `curl -s -o /dev/null -w '%{http_code}\n' -A 'PicaRoja-SiblingCheck/1.0' 'https://rapidogirox.com/api/landing/campaign-exists?c=PR500'`
+  (y lo mismo con picaroja.com / picarojaok.com). Tiene que dar **200** con `{"exists":…,"active":…}` (sacar `-o /dev/null` para ver el cuerpo). Un 403 /
+  challenge de Cloudflare o un 301/302 (con `maxRedirects: 0` una redirección cuenta como sin respuesta: usar el dominio final en `BACKENDS` /
+  `siblingSites`) ⇒ el panel crea las campañas siempre con aviso: permitir ese User-Agent / la ruta en Cloudflare.
+- Tests: `scripts/test-landing-multisite.js` 101 casos (suma M1 `signedFor`/`signedAdd` y que el cartel/touch corran con el servidor elegido; M2
+  provisoria, re-elección única con 429 simulado y el reintento del alta; B1 orden y flujo; B2 Host real / host de AWS / IP; B4 TLDs y redirecciones;
+  B5 la regla del dueño; B7; B8). `node --check`, sin funciones duplicadas, y todos los `scripts/test-*.js` OK salvo los 3 de siempre
+  (`test-server-boot` — carga OK, falla sin JWT_SECRET —, `test-sorteos-front`, `test-sorteos-server`). **NO probado en un navegador real ni contra
+  los servidores reales.**

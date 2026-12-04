@@ -316,6 +316,13 @@
     if (h.indexOf('rapido') !== -1 || h.indexOf('autogirox') !== -1) return 'https://rapidogirox.com';
     return null;
   }
+  // #1172b: si el dominio de la landing es de una página (regla vieja), esa página va PRIMERA en la prioridad: un código repetido de antes
+  // en esa landing sigue yendo adonde iba (#1136). Si no, el orden de BACKENDS.
+  function orderBackends(list, hostname) {
+    var hb = hostBackend(hostname);
+    if (!hb || list.indexOf(hb) === -1) return list.slice();
+    return [hb].concat(list.filter(function (x) { return x !== hb; }));
+  }
   // answers[i] = respuesta de list[i]: undefined = todavía no contestó · null = falló / no contestó a tiempo · { exists, active }.
   // done=false ⇒ devuelve un servidor SÓLO si ya es seguro (un "activa" y todos los de antes en la lista ya contestaron que no); si no, null.
   // done=true  ⇒ el primero ACTIVO en orden de la lista; si ninguno, el primero que la tiene (aunque inactiva); si no, la regla del dominio;
@@ -332,6 +339,33 @@
     var hb = hostBackend(hostname);
     if (hb) return hb;
     return list[0];
+  }
+  // #1172b: ¿la elección es SEGURA (ese servidor dijo "activa")? Si fue un plan B (nadie contestó a tiempo, 429, sólo inactiva…), es PROVISORIA.
+  function pickIsSure(list, answers, base) {
+    var i = list.indexOf(base);
+    return i !== -1 && !!(answers[i] && answers[i].active === true);
+  }
+  // #1172b: "ya me registré en este dispositivo" es POR SERVIDOR (la landing es una sola para todas las páginas). Guardado:
+  // JSON [{ base, username }, …]. Un valor viejo (sólo el usuario, o '1') es de la página que la landing usaba antes: la de su dominio o BACKENDS[0].
+  function signedFor(raw, base, hostname, list) {
+    if (raw == null || raw === '') return null;
+    var v = null; try { v = JSON.parse(raw); } catch (e) { v = null; }
+    if (v && typeof v === 'object') {
+      var arr = Array.isArray(v) ? v : [v];
+      for (var i = 0; i < arr.length; i++) { if (arr[i] && arr[i].base === base && arr[i].username) return String(arr[i].username); }
+      return null;
+    }
+    var owner = hostBackend(hostname) || list[0];
+    return owner === base ? String(raw) : null;
+  }
+  function signedAdd(raw, base, username, hostname, list) {
+    var out = [], v = null;
+    try { v = raw ? JSON.parse(raw) : null; } catch (e) { v = null; }
+    if (v && typeof v === 'object') out = (Array.isArray(v) ? v : [v]).filter(function (x) { return x && x.base && x.username; });
+    else if (raw) out = [{ base: hostBackend(hostname) || list[0], username: String(raw) }]; // el valor viejo queda con su página
+    out = out.filter(function (x) { return x.base !== base; });
+    out.push({ base: base, username: String(username || '1') });
+    return JSON.stringify(out.slice(-10));
   }
   // <<< #1172 ELECCIÓN DEL SERVIDOR
 
@@ -351,28 +385,28 @@
 
   // #1172: con código de campaña se pregunta a TODOS los servidores (en paralelo, máx. ~4 s) y se usa el primero de la lista que la tenga activa.
   // Todo lo que habla con el servidor (info, píxel, alta, último acceso, botón entrar) espera esta elección con onApi(fn).
-  var _apiChosen = false, _apiWaiters = [];
-  function _apiSet(base) {
+  var _apiChosen = false, _apiWaiters = [], _apiProvisional = false, _apiRepicked = false;
+  function _apiSet(base, sure) {
     if (_apiChosen) return;
-    _apiChosen = true; API_BASE = base;
+    _apiChosen = true; API_BASE = base; _apiProvisional = !sure;
     var w = _apiWaiters; _apiWaiters = [];
     w.forEach(function (fn) { try { fn(API_BASE); } catch (e) {} });
   }
   function onApi(fn) { if (_apiChosen) { try { fn(API_BASE); } catch (e) {} } else _apiWaiters.push(fn); }
-  (function chooseBackend() {
-    if (_forcedApi) { _apiSet(_forcedApi); return; }
-    var code = ''; try { code = String(resolveCampaign() || '').toUpperCase().trim(); } catch (e) {}
-    if (!code || !/^[A-Z0-9_-]{3,40}$/.test(code) || typeof fetch !== 'function') { _apiSet(API_BASE); return; } // sin código: como siempre
+  var _campCode = ''; try { _campCode = String(resolveCampaign() || '').toUpperCase().trim(); } catch (e) {}
+  // Pregunta a todos (orden = orderBackends) y llama cb(servidor, seguro) UNA vez, a lo sumo a los TIMEOUT_MS.
+  function probeBackends(code, cb) {
     var TIMEOUT_MS = 4000;
-    var answers = new Array(BACKENDS.length), finished = false;
+    var list = orderBackends(BACKENDS, location.hostname);
+    var answers = new Array(list.length), finished = false, called = false;
     function check(done) {
-      if (_apiChosen) return;
-      var b = pickBackend(BACKENDS, answers, done, location.hostname);
-      if (b) _apiSet(b);
+      if (called) return;
+      var b = pickBackend(list, answers, done, location.hostname);
+      if (b) { called = true; cb(b, pickIsSure(list, answers, b)); }
     }
     var timer = setTimeout(function () { finished = true; check(true); }, TIMEOUT_MS);
-    var pending = BACKENDS.length;
-    BACKENDS.forEach(function (base, i) {
+    var pending = list.length;
+    list.forEach(function (base, i) {
       var ctrl = null; try { ctrl = new AbortController(); } catch (e) {}
       var t = setTimeout(function () { try { if (ctrl) ctrl.abort(); } catch (e) {} }, TIMEOUT_MS);
       fetch(base + '/api/landing/campaign-exists?c=' + encodeURIComponent(code), { method: 'GET', credentials: 'omit', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined })
@@ -386,7 +420,19 @@
           if (pending <= 0) { finished = true; clearTimeout(timer); check(true); } else check(false);
         });
     });
+  }
+  (function chooseBackend() {
+    if (_forcedApi) { _apiSet(_forcedApi, true); return; }
+    if (!_campCode || !/^[A-Z0-9_-]{3,40}$/.test(_campCode) || typeof fetch !== 'function') { _apiSet(API_BASE, true); return; } // sin código: como siempre
+    probeBackends(_campCode, _apiSet);
   })();
+  // #1172b: si la elección fue PROVISORIA y el alta dio "Código de pauta inválido", se pregunta de nuevo UNA vez (elección fresca).
+  // cb(servidor, seguro) o cb(null) si no corresponde.
+  function repickApi(cb) {
+    if (!_apiProvisional || _apiRepicked || _forcedApi || !_campCode) { cb(null, false); return; }
+    _apiRepicked = true;
+    probeBackends(_campCode, function (b, sure) { API_BASE = b; _apiProvisional = !sure; cb(b, sure); });
+  }
   // <<< #1172 chooseBackend
 
   try { var bl = document.getElementById('brandLogo'); bl.src = 'img/picaroja.png'; bl.style.display = ''; } catch (e) {}
@@ -653,13 +699,17 @@
     form.style.display = 'none'; prog.classList.remove('in'); prog.classList.add('on'); progTxt.textContent = 'Creando tu cuenta…';
     var progFail = function () { prog.classList.remove('on'); form.style.display = ''; };
 
-    onApi(function (API_BASE) { // #1172: el alta espera la elección del servidor (máx. ~4 s; la barra ya está a la vista)
+    onApi(function (base) { doSignup(base, true); }); // #1172: el alta espera la elección del servidor (máx. ~4 s; la barra ya está a la vista)
+    function doSignup(API_BASE, canRepick) {
+    // #1172b: ya registrado en ESTE servidor desde este dispositivo ⇒ no se crea otra (el cartel "Ya tenés tu cuenta" sale aparte).
+    var _sg = null; try { _sg = signedFor(localStorage.getItem('girox_signed'), API_BASE, location.hostname, BACKENDS); } catch (e) {}
+    if (_sg) { progFail(); cta.disabled = false; sp.remove(); ctaLabel.textContent = 'CREAR MI CUENTA'; return; }
     fetch(API_BASE + '/api/landing/signup', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: name, campaignCode: campaign, referralCode: REF_CODE || undefined, utm: utmFromUrl(),
         fbc: fbcFromUrl(), fbp: fbpFromCookieOrGen(), landingUrl: location.href })
     })
-    .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+    .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, status: r.status, d: d }; }); })
     .then(function (res) {
       if (res.ok && res.d && res.d.accessUrl) {
         // FLUJO SOLAPADO (owner 2026-08-19): la landing NO muestra más las
@@ -677,7 +727,7 @@
         // DEDUP (pedido del partner Pulse, 2026-08-22): recordar en ESTE
         // dispositivo que ya se registró → si vuelve a la landing NO crea otra
         // cuenta ni dispara otro evento de registro a Meta.
-        try { localStorage.setItem('girox_signed', res.d.username || '1'); } catch (e) {}
+        try { localStorage.setItem('girox_signed', signedAdd(localStorage.getItem('girox_signed'), API_BASE, res.d.username || '1', location.hostname, BACKENDS)); } catch (e) {} // #1172b: por servidor
         // Registro en el NAVEGADOR con el MISMO event_id que la CAPI (reg_<id>)
         // → Meta DEDUPLICA browser+server. fbq usa sendBeacon: sobrevive a la
         // redirección de abajo (owner 2026-08-26).
@@ -690,6 +740,15 @@
         progTxt.textContent = 'Entrando a tu cuenta…'; prog.classList.add('in');
         // Entra DIRECTO a la sesión: el link de acceso loguea solo; usuario y clave quedan en Perfil dentro de la app.
         window.location.href = dest;
+      } else if (canRepick && res.status === 400 && /pauta inv/i.test(String((res.d && res.d.error) || ''))) {
+        // #1172b: el servidor era un plan B (nadie dijo "activa" a tiempo) ⇒ se pregunta de nuevo UNA vez y, si cambia o ahora es seguro,
+        // se reintenta el alta ahí (con el mismo chequeo #553 de la redirección, contra el servidor nuevo).
+        repickApi(function (nb, sure) {
+          if (nb && (sure || nb !== API_BASE)) { doSignup(nb, false); return; }
+          progFail();
+          cta.disabled = false; sp.remove(); ctaLabel.textContent = 'CREAR MI CUENTA';
+          msg.className = 'msg err'; msg.textContent = (res.d && res.d.error) || 'No pudimos crear tu cuenta. Probá de nuevo.';
+        });
       } else {
         progFail();
         cta.disabled = false; sp.remove(); ctaLabel.textContent = 'CREAR MI CUENTA';
@@ -702,7 +761,7 @@
       cta.disabled = false; sp.remove(); ctaLabel.textContent = 'CREAR MI CUENTA';
       msg.className = 'msg err'; msg.textContent = 'Sin conexión. Probá de nuevo.';
     });
-    });
+    }
   });
 
   // Popup de enganche: al intento de salida (desktop) o a los 12s (mobile), una sola vez.
@@ -721,10 +780,13 @@
   // DEDUP al VOLVER (pedido del partner): si en este dispositivo ya se creó una
   // cuenta, NO se muestra el form de registro → no se crea otra cuenta ni se
   // dispara otro evento a Meta. Se ofrece ENTRAR a la cuenta existente.
-  (function () {
+  // #1172b: la landing es UNA para todas las páginas ⇒ el "ya me registré" vale sólo para el servidor ELEGIDO (signedFor). Todo esto corre
+  // dentro de onApi: ni el cartel, ni el último acceso, ni "Entrar" van a otra página.
+  onApi(function (API_BASE) {
     var signed = null;
-    try { signed = localStorage.getItem('girox_signed'); } catch (e) {}
+    try { signed = signedFor(localStorage.getItem('girox_signed'), API_BASE, location.hostname, BACKENDS); } catch (e) {}
     if (!signed) return;
+    if (document.getElementById('reenterBtn')) return;
 
     // ÚLTIMO ACCESO POR CAMPAÑA (#1169, pedido del publicista): el jugador YA registrado
     // en este dispositivo volvió por un enlace de campaña. No se crea otra cuenta ni se
@@ -732,12 +794,10 @@
     // próximas cargas lo informen como `last_touch_*`. Su campaña de alta no cambia.
     try {
       if (signed !== '1') {
-        onApi(function (API_BASE) { // #1172
-        fetch(API_BASE + '/api/landing/touch', {
+        fetch(API_BASE + '/api/landing/touch', { // #1172b: sólo al servidor donde se registró ese usuario
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username: signed, campaignCode: resolveCampaign() || undefined, landingUrl: location.href })
         }).catch(function () {});
-        });
       }
     } catch (e) {}
 
@@ -753,11 +813,11 @@
     document.getElementById('reenterBtn').onclick = function () {
       // A la PWA (misma página del casino): si la sesión sigue viva entra
       // directo; si no, ahí inicia sesión con su usuario/clave. NO re-registra.
-      onApi(function (API_BASE) { window.location.href = API_BASE; }); // #1172: al servidor elegido
+      window.location.href = API_BASE; // #1172b: al servidor donde se registró (el elegido)
     };
     // Sin "crear otra cuenta" (owner 2026-08-22): contradecía el dedup pedido
-    // por el partner. Una cuenta por dispositivo → solo ENTRAR.
-  })();
+    // por el partner. Una cuenta por dispositivo (y por página, #1172b) → solo ENTRAR.
+  });
 })();
 </script>
 </body>

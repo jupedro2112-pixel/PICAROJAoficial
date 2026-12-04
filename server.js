@@ -1644,7 +1644,7 @@ app.get('/api/landing/info', async (req, res) => {
 // También lo usan los OTROS servidores al crear una campaña (`_siblingCampaignCheck`) para no repetir un código entre páginas. ANTES del /:code.
 const landingExistsLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: Number(process.env.LANDING_EXISTS_MAX_PER_IP_MIN || 60),
+  max: Number(process.env.LANDING_EXISTS_MAX_PER_IP_MIN || 300), // #1172b: holgado para CGNAT (muchos celulares detrás de una IP); son 3 consultas por visita
   standardHeaders: true,
   legacyHeaders: false,
   store: makeRateStore('landing-exists'),
@@ -1656,7 +1656,7 @@ app.get('/api/landing/campaign-exists', landingExistsLimiter, async (req, res) =
     const code = String(Array.isArray(raw) ? raw[0] : (raw == null ? '' : raw)).toUpperCase().trim();
     if (!/^[A-Z0-9_-]{3,40}$/.test(code)) return res.json({ exists: false, active: false });
     const c = await Campaign.findOne({ code }).select('isActive').lean();
-    res.setHeader('Cache-Control', 'public, max-age=30');
+    res.setHeader('Cache-Control', 'no-store'); // #1172b: que ningún CDN (Cloudflare) guarde un exists:false viejo
     res.json({ exists: !!c, active: !!(c && c.isActive) });
   } catch (e) {
     logger.warn(`[landing-campaign-exists] ${e.message}`);
@@ -7034,7 +7034,8 @@ const OWNER_ONLY_MUTATIONS = [
   /^\/api\/admin\/(hgcash|finpro)\/accounts(\/(?!incoming-mode$)[^/]+)?$/i, /^\/api\/admin\/(banks|bank-provider|bank-rotation)$/i, /^\/api\/admin\/finpro\/(config|verify)$/i,
   /^\/api\/admin\/payout-sources$/i, /^\/api\/admin\/hgcash\/accounts\/[^/]+\/pay-account$/i, // #1168 (réplica #223) de qué CUENTA salen los retiros
   /^\/api\/admin\/advance-load\/config$/i, // #1152: forzar "banco caído" y los topes de la carga adelantada acreditan plata sin verla
-  /^\/api\/admin\/security(\/|$)/i // #1125: registro de seguridad del staff (las rutas además exigen `_secOnly`)
+  /^\/api\/admin\/security(\/|$)/i, // #1125: registro de seguridad del staff (las rutas además exigen `_secOnly`)
+  /^\/api\/admin\/sibling-sites$/i // #1172b: a qué otras páginas se les pregunta por un código de campaña (sacar una deja pasar códigos repetidos)
 ];
 const adminMiddleware = (req, res, next) => {
   if (req.method !== 'GET' && req.method !== 'HEAD' && req.user && req.user.role === 'admin') {
@@ -8500,7 +8501,7 @@ app.post('/api/admin/public-base-url', authMiddleware, adminMiddleware, async (r
 app.get('/api/admin/sibling-sites', authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const cfg = await _siblingConfigured();
-    res.json({ success: true, configured: cfg.list, source: cfg.source, sites: _siblingExcludeOwn(cfg.list, req), own: Array.from(_siblingOwnHosts(req)), canEdit: req.user.role === 'admin' });
+    res.json({ success: true, configured: cfg.list, source: cfg.source, sites: _siblingExcludeOwn(cfg.list, req), own: Array.from(_siblingOwnHosts(req)), canEdit: req.user.role === 'admin' && _isPanelOwner(req) }); // #1172b: sólo el dueño (OWNER_ONLY_MUTATIONS)
   } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
 });
 app.post('/api/admin/sibling-sites', authMiddleware, adminMiddleware, async (req, res) => {
@@ -8509,7 +8510,7 @@ app.post('/api/admin/sibling-sites', authMiddleware, adminMiddleware, async (req
     const raw = req.body ? req.body.sites : '';
     const tokens = (Array.isArray(raw) ? raw : String(raw == null ? '' : raw).split(/[\s,;]+/)).map((x) => String(x == null ? '' : x).trim()).filter(Boolean);
     const bad = tokens.filter((t) => !_siblingNorm(t));
-    if (bad.length) return res.status(400).json({ error: 'Dominio inválido: ' + bad.slice(0, 3).join(', ') + '. Poné cada dominio con https:// y sin rutas (ej: https://rapidogirox.com).' });
+    if (bad.length) return res.status(400).json({ error: 'Dominio inválido: ' + bad.slice(0, 3).map((t) => String(t).replace(/[^A-Za-z0-9:/._-]/g, '').slice(0, 60)).join(', ') + '. Poné cada dominio con https:// y sin rutas (ej: https://rapidogirox.com); no se aceptan dominios internos (.local, .internal…).' }); // #1172b: sin HTML del usuario en el mensaje
     const list = _siblingParseList(tokens);
     if (list.length > 20) return res.status(400).json({ error: 'Máximo 20 páginas.' });
     await Config.set('siblingSites', list.length ? list : null, req.user.username);
@@ -15650,9 +15651,13 @@ function _reqSiteUrl(req) {
 // para que un código no exista en DOS páginas, al CREAR una campaña se les pregunta a las otras (GET /api/landing/campaign-exists).
 const SIBLING_SITES_DEFAULT = ['https://picaroja.com', 'https://rapidogirox.com', 'https://picarojaok.com'];
 const SIBLING_CHECK_TIMEOUT_MS = 4000;
+// #1172b: sólo dominios públicos — nada de TLDs internos (el pedido sale desde la red de AWS).
+const SIBLING_BAD_TLDS = ['local', 'internal', 'localhost', 'lan', 'home', 'corp'];
 function _siblingNorm(v) {
   const s = String(v == null ? '' : v).trim().replace(/\/+$/, '').toLowerCase();
-  return /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(s) ? s : null;
+  if (!/^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(s)) return null;
+  if (SIBLING_BAD_TLDS.includes(s.split('.').pop())) return null;
+  return s;
 }
 function _siblingHost(u) { return String(u || '').replace(/^https:\/\//i, '').replace(/^www\./i, '').toLowerCase(); }
 function _siblingParseList(v) {
@@ -15669,13 +15674,17 @@ async function _siblingConfigured() {
   if (env.length) return { list: env, source: 'env' };
   return { list: SIBLING_SITES_DEFAULT.slice(), source: 'default' };
 }
-// Dominio(s) de ESTE servidor: env SITE_URL y el dominio desde el que se abrió el panel (`_reqSiteUrl`, que sin dominio real cae al de siempre).
+// Dominio(s) de ESTE servidor: env SITE_URL y el Host REAL del pedido si es un dominio público (#1172b: NUNCA el fallback de
+// getPublicBaseUrl(), que sin SITE_URL dice picaroja.com en cualquier servidor y salteaba a picaroja desde rapidogirox).
 // Preguntarse a sí mismo no rompe nada (el código ya se buscó en la base propia antes), sólo suma un pedido.
 function _siblingOwnHosts(req) {
   const own = new Set();
   let a = null, b = null;
   try { a = _siteUrlEnv(); } catch (_) {}
-  try { b = req ? _reqSiteUrl(req) : null; } catch (_) {}
+  try {
+    const h = String((req && req.get && req.get('host')) || '').trim().toLowerCase().replace(/:\d+$/, '');
+    if (/^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(h) && !/\.(elasticbeanstalk\.com|amazonaws\.com|onrender\.com)$/.test(h)) b = 'https://' + h;
+  } catch (_) {}
   [a, b].forEach((u) => { const n = _siblingNorm(u); if (n) own.add(_siblingHost(n)); });
   return own;
 }
@@ -15711,7 +15720,7 @@ async function _siblingCheckForCreate(code, req, getter) {
   const cfg = await _siblingConfigured();
   const sites = _siblingExcludeOwn(cfg.list, req);
   if (!sites.length) return { conflict: null, warning: null, sites };
-  const get = getter || ((url, tmo) => require('axios').get(url, { timeout: tmo, maxRedirects: 3, validateStatus: () => true, headers: { Accept: 'application/json', 'User-Agent': 'PicaRoja-SiblingCheck/1.0' } }).then((r) => ({ status: r.status, data: r.data })));
+  const get = getter || ((url, tmo) => require('axios').get(url, { timeout: tmo, maxRedirects: 0 /* #1172b: no seguir redirecciones a otro lado */, validateStatus: () => true, headers: { Accept: 'application/json', 'User-Agent': 'PicaRoja-SiblingCheck/1.0' } }).then((r) => ({ status: r.status, data: r.data })));
   const r = await _siblingCampaignCheck(code, sites, get);
   const conflict = r.conflicts.length ? _siblingHost(r.conflicts[0]) : null;
   const warning = (!conflict && r.unanswered.length)
