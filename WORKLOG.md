@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-01** (#1170)
+> **Última actualización: 2026-12-04** (#1171)
 
 ## Sesión 2026-11-09
 
@@ -15747,3 +15747,40 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
   10 min se reabre aunque la haya cerrado.
 - Test: `node scripts/test-entry-load-chat.js` (16 casos). **NO probado en un navegador ni en un teléfono.**
 
+
+## Sesión 2026-12-04
+
+### 1171. 🎉 Bono general de carga: un % en TODAS las cargas hasta una fecha, va el mayor — réplica #267/#268/#270/#270b de BUFFALOGIROX — panel v327
+- **Origen:** pedido del owner en BUFFALOGIROX ("un 20% en todas las cargas hasta el 30 sin cargarlo a mano; si tiene varios bonos, el mayor;
+  tope de plata por carga y un % para el resto; rollover configurable"; después "sin bono si ya tiene cierto saldo" y "que revisar el saldo no
+  demore la carga"). Se replica con las correcciones de sus dos auditorías (#270/#270b).
+- **Antes de implementar se revisó si ya existía algo igual:** NO. `autoLoadBonusPct` (#274) es un % sólo para la carga AUTOMÁTICA del banco, sin
+  fecha, y es el ÚLTIMO recurso (sólo si no hay otro bono pendiente: no compite por el mayor); `firstDepositBonusPct` es sólo la 1ª carga;
+  `mig811AllAuto` es una migración de carga/pago automáticos (no es un bono); los lotes "todas las cargas" son por destinatario y duran días.
+- **Qué se hizo:** `Config['generalDepositBonus'] = { enabled, pct, capArs, excessPct, untilDate, rolloverX, maxBalanceArs }`, default APAGADO,
+  fecha de fin obligatoria (hasta las 23:59:59 ART, máx. ~3 meses), se apaga sola. Tarjeta en COMANDOS → Bonos automáticos; `GET/POST
+  /api/admin/general-deposit-bonus` (POST sólo admin general + `STAFF_DENY_MUTATIONS`).
+- **Adaptación a este repo (no hay `_pendingBonusFor` ni `claimAutoPromoPercent`):** el general compite al final de `resolveAutoBonus`, que
+  usan los TRES caminos de carga (manual del panel, automática del banco y adelantada). La cadena de siempre se calcula sin liquidar (`settle`);
+  si el general es MAYOR, la cadena se devuelve con su `revert()` (queda pendiente para la próxima carga) y va sólo el general. Empate ⇒ la cadena.
+  El lote de "todas las cargas" no reserva nada (`reserved:false`) y no se toca. `_depositWithBonus` acepta `{ bonusMultiplier }` para el
+  rollover propio (validado contra `bonus.multipliers` de 1girox en cada carga; si no se puede confirmar, el global).
+- **Plata / anti-estafa:** el general nunca reserva nada (no hay nada que liberar si la carga falla). Pasa por el TOPE ÚNICO POR REGALO
+  (`_capGift`, `giftMaxArs`) y por `bonus.fixed_min/fixed_max` de 1girox; NO por `Config['bonusCap']` (su tope/resto propios lo reemplazan, como
+  el tope propio de un lote). No va a cuentas secundarias, ni con `blockWelcome` (CBU de otra cuenta, teléfono/celular compartido, marcas), ni a
+  bloqueadas / en observación. Saldo máximo: una lectura con tope de 3 s sólo si el general iba a ganar; sin respuesta ⇒ va igual + nota.
+- **Carga manual:** bono tipeado MAYOR que el general ⇒ va el del agente (nada del cliente se consume); con el general aplicado NO se limpia el
+  premio del fueguito; la Bonificación queda con `metadata.source:'general_deposit_bonus'` (y el tablero del negocio lo nombra).
+- **Carga del banco devuelta como `duplicate` (#270b):** si 1girox informa el MISMO bono (con o sin el resto arrastrado del #1040) ⇒ normal; si
+  difiere o no lo informa ⇒ se registra el informado (tope: el calculado) o $0, se devuelve la reserva (los pendientes siguen vivos) y queda un
+  aviso interno para revisar. OJO: esto vale para TODAS las fuentes de bono de la carga automática, no sólo el general (como en el origen).
+- **Decisiones del owner (BUFFALOGIROX, se dejan así):** un general con rollover sobre un bono activo lo pisa (acá el `bonusCarryOver` le suma
+  el resto, como a cualquier bono de carga); el general se aplica a toda carga manual, también las "sin transferencia".
+- **A saber / límites:** el bono de 1ª carga, si es menor que el general, se pierde (la próxima ya no es la primera; antes #832 la 1ª carga
+  llevaba SIEMPRE el de 1ª carga). Registro abierto no fiel (`noWelcomeGifts`): sin general en la 1ª carga (la frena `_welcomeAbuseOf`), pero SÍ
+  en las siguientes, igual que lotes / ruleta. El cartel de "Depositar" del panel no anticipa el general (se ve en la nota al cargar). La PWA no
+  lo anuncia. Dos transferencias simultáneas del mismo cliente leen el mismo saldo previo. No se sabe si 1girox manda `wagering.bonus` en un
+  `duplicate` (se aceptan `amount` y `bonus_amount`): si no lo manda, todo duplicado con bono queda "incierto" y devuelve los pendientes.
+- Validado: `node --check`, sin funciones duplicadas, `scripts/test-general-bonus.js` (71 casos: fechas, montos, `_generalBonusFor` con 1girox
+  y DB simulados, candados) y los demás `scripts/test-*.js` (fallan igual que antes de este cambio: `test-server-boot` sin JWT_SECRET,
+  `test-sorteos-front`, `test-sorteos-server`). **NO probado contra 1girox ni con una carga real. Sin auditoría independiente en este repo.**

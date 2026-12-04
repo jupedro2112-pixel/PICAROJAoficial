@@ -2399,3 +2399,35 @@ perfil (un token puede ver varias en `GET /accounts`).
   `_psNorm` NO es `_normName` (este deja espacios y lo usa el matcheo de comprobantes); `_payoutAutoJump` mira `src` ANTES que
   `PAYOUT_AUTO_ACTOR` (el sandbox de `test-finpro-accounts.js` no lo tiene). Test: `node scripts/test-payout-source.js`.
 
+
+## 🎉 Bono general de carga (#1171, 2026-12-04 — réplica #267/#268/#270/#270b de BUFFALOGIROX)
+
+- **Config:** `Config['generalDepositBonus'] = { enabled, pct, capArs, excessPct, untilDate:'YYYY-MM-DD', rolloverX, maxBalanceArs }` →
+  `getGeneralDepositBonusConfig()` (`active` = prendido + % > 0 + antes de las 23:59:59 ART de `untilDate`). Default APAGADO; para activarlo la
+  fecha es obligatoria (máx. ~3 meses) y se apaga sola. Panel: COMANDOS → Bonos automáticos → tarjeta "🎉 Bono general de carga" (`#genBonusBox`,
+  `loadGeneralDepositBonusCfg` / `saveGeneralDepositBonusCfg`). `GET/POST /api/admin/general-deposit-bonus` (POST sólo `role==='admin'` y en
+  `STAFF_DENY_MUTATIONS`; el rollover propio se valida contra `bonus.multipliers` de 1girox al guardar: si no se puede consultar, no se guarda).
+- **Dónde entra:** al FINAL de `resolveAutoBonus` (los 3 caminos de carga: `_agentDepositHandler`, `_hgcashCreditToPlatform`, `_advanceFinish`).
+  Primero se calcula lo que daría la cadena de siempre (1ª carga → historia → instalar → código → 2ª carga → ruleta → lote → carga automática)
+  SIN liquidarla; después `_generalBonusFor(user, monto, bonoDeLaCadena, {blocked: blockWelcome})` (nunca reserva nada). **Va el mayor**: si el
+  general gana, la cadena se devuelve con `revert()` (sigue pendiente; un lote de "todas las cargas" trae `reserved:false` y no se toca) y el
+  resultado es `source:'general_deposit_bonus'`, `revert` vacío, `mult` (rollover propio o null). Empate ⇒ la cadena. Nunca se suman.
+- **Monto:** `_generalBonusAmount` (pct hasta `capArs` + `excessPct` del resto) → `_capGift` (tope único por regalo, `Config['giftMaxArs']`) →
+  límites `bonus.fixed_min/fixed_max` de 1girox (debajo del mínimo ⇒ sin general; arriba del máximo ⇒ recorte). NO usa `Config['bonusCap']`:
+  el tope/resto propios del general reemplazan a ese, como el tope propio de un lote.
+- **Bloqueos (anti-estafa):** cuenta secundaria (corta antes, como todo bono), `blockWelcome` (CBU de otra cuenta, teléfono/celular/notificaciones
+  compartidas, registro abierto no fiel en la 1ª carga, marcas), y además `isBlocked`, `fraudFlags`, `fraudReview.status==='watch'` (fail-closed).
+- **Saldo máximo (#268):** con `maxBalanceArs` > 0 y SOLO si el general iba a ganar, una lectura `girox.getUserBalance({fresh:true})` con tope
+  `GENERAL_BONUS_BALANCE_TIMEOUT_MS` (3 s). Saldo ≥ tope ⇒ queda la cadena + nota; sin respuesta ⇒ el general va igual + nota "sin revisar".
+- **Rollover:** `_depositWithBonus(..., bonusAmount, { bonusMultiplier })` — sólo para 1girox; reemplaza `_bonusMultiplierFor` (el global).
+  La carga adelantada lo guarda en `advance.bonusPlan.mult` para el reintento.
+- **Notas internas:** `auto.genNotes` (skipped / unchecked / rangeMin / rangeClip) las emite `_emitGeneralBonusNotes(user, auto, aplicado)` cada
+  llamador con la carga YA acreditada.
+- **Carga manual:** un bono tipeado por el agente MAYOR que el general gana (no se consume nada del cliente); con el general aplicado no se
+  limpia el premio del fueguito; la Bonificación queda con `metadata.source:'general_deposit_bonus'`.
+- **Carga del banco `duplicate` (#270b):** en `_hgcashCreditToPlatform`, si 1girox devuelve `duplicate` y `wagering.bonus` informa el MISMO bono
+  (con o sin el resto arrastrado) ⇒ normal. Si difiere o no lo informa (`_hgDupUnsure`) ⇒ se registra el informado (tope: el calculado) o $0,
+  se devuelve la reserva (los pendientes siguen vivos) y queda un aviso para revisar en 1girox. Vale para TODAS las fuentes de bono.
+- **Decisiones del owner (BUFFALOGIROX 2026-12-04, se mantienen):** un general con rollover sobre un bono activo lo pisa (1girox; acá el
+  `bonusCarryOver` del #1040 le suma el resto); se aplica a toda carga manual, también las "sin transferencia".
+- Test: `node scripts/test-general-bonus.js` (recorta `_generalBonusFor` y lo corre con 1girox/DB simulados + candados).
