@@ -15784,3 +15784,33 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
 - Validado: `node --check`, sin funciones duplicadas, `scripts/test-general-bonus.js` (71 casos: fechas, montos, `_generalBonusFor` con 1girox
   y DB simulados, candados) y los demás `scripts/test-*.js` (fallan igual que antes de este cambio: `test-server-boot` sin JWT_SECRET,
   `test-sorteos-front`, `test-sorteos-server`). **NO probado contra 1girox ni con una carga real. Sin auditoría independiente en este repo.**
+
+### 1171b. Bono general de carga — correcciones de la auditoría independiente del #1171 (+ réplica del #270c de BUFFALOGIROX) — panel v328
+- **Apagar nunca falla (MEDIA):** `POST /api/admin/general-deposit-bonus` con `enabled !== true` guarda `enabled:false` conservando la config
+  anterior, sin consultar a 1girox ni validar campos. Antes el panel reenviaba el rollover guardado y se validaba contra 1girox (caído o con un
+  multiplicador que ya no existe ⇒ 400) y `excessPct > pct` también podía dar 400 (pct caía a 20): el bono quedaba PRENDIDO regalando plata.
+  Al prenderlo, el rollover se valida con la config FRESCA de 1girox (`getPlatformConfig({ force: true })`).
+- **`_generalBonusFor`:** la lectura de `GET /config` de 1girox tiene el mismo tope de 3 s que el saldo (sin respuesta ⇒ como sin límites y
+  rollover global, igual que antes con la config ilegible). Carga a una plataforma que no es 1girox ⇒ sin general (`null`); los 3 caminos de
+  carga pasan la plataforma a `resolveAutoBonus` (`opts.platform`).
+- **Adelantadas (`_advanceFinish`):** la Transaction del bono guarda `metadata.rolloverX`; si el general no entró sale el aviso "el bono general
+  NO entró" (como el banco); los avisos del general (`unchecked` / `rangeClip` / …) se guardan en `advance.bonusPlan.genNotes` y los emite el
+  intento que acredita (antes, si el 1er intento fallaba, se perdían).
+- **Bug previo:** en `resolveAutoBonus`, un bono de la cadena que daba $0 hacía `c.revert()` también para un lote de "todas las cargas" (que no
+  reservó nada) ⇒ restaba un `usesCount` que nunca se sumó. Ahora `if (c.reserved !== false)`. Nadie más depende de ese revert (los otros
+  `revert` de la cadena siguen igual; el de un lote "todas" después de un `settle` sigue deshaciendo ese settle).
+- **Panel:** el texto decía "si el agente pone a mano un bono más grande, va el del agente" como si valiera siempre: sólo vale contra el
+  general (contra los demás automáticos manda el automático). Corregido; `CACHE_VERSION` v328.
+- **Carga manual `duplicate`:** si 1girox devuelve `duplicate` y la carga iba con el general (`_genDup`), no se graba Transaction de bono nueva,
+  la carga queda con `bonus: 0`, no salen los avisos del general ni la nota de "bono automático aplicado"; la nota de DUPLICADO lo aclara.
+- **Réplica #270c de BUFFALOGIROX (carga del banco acreditada con error local):** acá el patrón existía pero `charged = true` se marcaba DESPUÉS
+  de grabar el movimiento: un error de base en ese paso caía en "no se acreditó" (candado borrado, movimiento reintentable) con la plata ya en
+  1girox. Ahora `charged` va apenas 1girox confirma, y el catch deja el movimiento `auto_charged` (NUNCA `needs_review`, que se puede reasignar)
+  con `chargeError`, el comprobante confirmado (no vuelve a Cargas pendientes) y una nota "NO la cargues de nuevo". Sin `transactionId`, el
+  cierre diario la marca.
+- Tests: `scripts/test-general-bonus.js` suma casos (#1171b): plataforma, config colgada, el POST ejecutado con 1girox simulado (OFF con rollover
+  inválido / 1girox caído / % del excedente > % ⇒ 200 sin consultar a 1girox; ON valida con `force`), y candados de todo lo de arriba.
+  `scripts/test-dup-account.js`: el regex de la llamada a `resolveAutoBonus` acepta el `platform` nuevo.
+- Validado: `node --check` (server.js, admin-sw.js, tests tocados), sin funciones duplicadas, `scripts/test-general-bonus.js` 92 OK, y 41 de 44
+  `scripts/test-*.js` OK; fallan los mismos 3 que ya fallaban antes (`test-server-boot` sin JWT_SECRET, `test-sorteos-front`,
+  `test-sorteos-server`). **NO probado contra 1girox ni con una carga real.**

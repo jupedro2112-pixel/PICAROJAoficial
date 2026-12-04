@@ -148,7 +148,7 @@ caso('server.js: cargas siguen (resolveAutoBonus devuelve sin bono), hgcash cheq
   assert.ok(/await _dupAccountCheck\(user, 'deposit', \(opts && opts\.payer\) \|\| \{\}\);[\s\S]{0,300}if \(_dup && _dup\.username\)[^\n]*return none;/.test(rab)); // #1033: + payer del comprobante
   // #1033: la carga MANUAL desde Cargas pendientes manda el titular/CUIT/CBU del comprobante y _dupAccountCheck cruza también Comprobantes acreditados.
   assert.ok(/_payer: \{ cbu: c\.originCbu, cuit: c\.originCuit, name: c\.originHolder \}/.test(SERVER));
-  assert.ok(/resolveAutoBonus\(user, parseFloat\(amount\), req\.user\.username \|\| 'agente', \{ payer: \(body && body\._payer\) \|\| null \}\)/.test(SERVER));
+  assert.ok(/resolveAutoBonus\(user, parseFloat\(amount\), req\.user\.username \|\| 'agente', \{ payer: \(body && body\._payer\) \|\| null(, platform: _platformId)? \}\)/.test(SERVER)); // #1171b: + plataforma de la carga
   const dac = extract(/^async function _dupAccountCheck\(/m);
   assert.ok(/Comprobante\.find\(\{ userId: u\.id, \.\.\.CQ \}\)/.test(dac) && /Comprobante\.find\(\{ userId: \{ \$ne: u\.id \}, \.\.\.CQ, \$or: cOr \}\)/.test(dac));
   // #1033: el comprobante tardío de una transferencia que el banco YA acreditó no se confirma sin force.

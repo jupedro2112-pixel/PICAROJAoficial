@@ -180,7 +180,7 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
   fin obligatoria, se apaga solo) compite al FINAL de `resolveAutoBonus` con lo que dio la cadena: **va el mayor** y el perdedor se devuelve con
   `revert()` (por eso la cadena se calcula SIN `settle` hasta saber quién gana). Una fuente nueva de % en la carga va en la cadena, ANTES de
   `_generalBonusFor`; si no reserva nada, que traiga `reserved:false`. Un efecto nuevo de "la carga salió con bono" en la carga manual tiene que
-  saltearse con `_auto.source === 'general_deposit_bonus'` (como el fueguito). Un camino de carga nuevo pasa `{ bonusMultiplier: auto.mult }` a
+  saltearse con `_auto.source === 'general_deposit_bonus'` (como el fueguito). Un camino de carga nuevo pasa `{ platform }` a `resolveAutoBonus` (#1171b: el general es sólo de 1girox), `{ bonusMultiplier: auto.mult }` a
   `_depositWithBonus` y llama `_emitGeneralBonusNotes` ya acreditada. Test: `node scripts/test-general-bonus.js`.
 - **Roles:** `user`, `admin` (todo), `depositor` (solo cargas), `withdrawer` (solo
   retiros), **`cajero` (#1126) = cargas + retiros a la vez (la UNIÓN de depositor y withdrawer, nunca más que eso)**, `comunidad`,
