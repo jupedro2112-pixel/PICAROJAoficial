@@ -2499,12 +2499,28 @@ FEATURE_OFF porque la tarjeta ES la llave), y con corte FEATURE_OFF: `GET …/us
    la marca `fromCUITSource` (documento consultado a Coelsa) o consultando a Coelsa el CVU de origen.
 2. **Comprobante** — con la función activa a la IA se le piden `documento_origen` / `documento_destino` (`PROMPT_DOCS`). Se aprende solo si la
    transferencia es HACIA una cuenta nuestra, el ordenante no somos nosotros y la lista de documentos propios se pudo leer. Los documentos no
-   quedan en `rawText`. Si la IA contesta más de un objeto, con documentos pedidos se lee el primero (`firstJsonObject`, #1173b).
+   quedan en `rawText` (lista blanca `safeRawText`, #1173c). Si la IA contesta más de un objeto, con documentos pedidos se lee el primero de
+   primer nivel que traiga `es_comprobante` (`firstJsonObject`, #1173b/c).
 3. **A mano** — admin general, desde el cartel del chat. Recorrida de transferencias anteriores: mismo criterio que (1).
 Nunca enseñan: salientes, lo vinculado / cargado / confirmado a mano, cliente de confianza sin leer, carga adelantada, re-lectura de comprobantes.
 
 **Comprobante al CBU especial.** Nace `special_cbu` + `toApiBank:false`, no se busca en el banco con API y pasa directo a "Cargas pendientes"
-con nota al cajero (`_DNI_CBU_HAND`: cargar a mano eligiendo la cuenta en "¿En qué cuenta entró la plata?").
+con nota al cajero (`_DNI_CBU_HAND`: un solo camino, confirmarlo ahí). Al confirmar, la carga se anota en la cuenta del cierre del CBU de
+`Config['dniCbu']` (`_dniCbuReviewAccount`, #1173c; el comprobante puede mostrar alias o CBU recortado) — la cuenta especial tiene que estar en
+Cierres → Cuentas del cierre (la tarjeta avisa si no). El diagnóstico del soporte (`_supportReceiptDiagnose`) lo trata como revisión manual.
+
+**Sin la lista automática no se aprende (#242c / #242d).** `_dniCbuOwn(cfg).autoOk === false` (todavía no se pudo leer del banco qué documentos
+son NUESTROS) ⇒ ni el comprobante ni el banco aprenden (`skip:'own_unknown'`) y la recorrida da 503 `OWN_UNKNOWN` sin avanzar. `_dniCbuOwnAuto`
+hace una sola lectura compartida por instancia (`_dniCbuOwnAutoRead`: nunca tira; reintenta al minuto; `failSince` = primer fallo de la racha).
+**Trampa:** toda fuente NUEVA de DNI automático mira `own.autoOk`. Lo del banco se recupera con la recorrida; lo de un comprobante no.
+`autoOk` / `failSince` / avisos son por instancia.
+
+**Llave y memoria (#1173c).** Lo que ESCRIBE por ruta (modo, DNI a mano, recorrida) lee la llave sin memoria (`_dniCbuKeyOnFresh`). Al apagar, en otra
+instancia: ~5 s (memoria de `getConfig`) se sigue mostrando el especial y aprendiendo de cargas / comprobantes; hasta 30 s (memoria de la
+llave) sigue contestando la ficha (lectura) y anotándose la marca de Finpro.
+
+**Dueño.** `POST /api/admin/dni-cbu/config` chequea `_isPanelOwner` adentro de la ruta además de `OWNER_ONLY_MUTATIONS` (que compara la URL
+recortada en `?` y `#`, #1173c).
 
 **Privacidad.** DNI nunca a la app, a publicistas, a webhooks salientes, a logs en claro (`maskDni`) ni a notas del chat. `StaffAudit` tapa
 `dni` / `ownDocs` (`_AUDIT_SECRET_RX`). `comunidad` y publicistas no ven cartel, distintivo ni rutas.

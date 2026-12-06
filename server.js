@@ -7071,7 +7071,7 @@ const OWNER_ONLY_MUTATIONS = [
 ];
 const adminMiddleware = (req, res, next) => {
   if (req.method !== 'GET' && req.method !== 'HEAD' && req.user && req.user.role === 'admin') {
-    const p0 = String(req.originalUrl || req.url || '').split('?')[0].replace(/\/+$/, '');
+    const p0 = String(req.originalUrl || req.url || '').split(/[?#]/)[0].replace(/\/+$/, ''); // #1173c: también se corta en '#': Express atiende /ruta#x igual que /ruta y la regla con $ no la veía
     if (OWNER_ONLY_MUTATIONS.some((re) => re.test(p0)) && !_isPanelOwner(req)) { logger.warn(`[authz] ${req.user.username} (no es el dueño) intentó ${req.method} ${p0}`); return res.status(403).json({ error: 'Esto lo cambia sólo el dueño del panel.' }); }
   }
   if (req.user.role !== 'admin' && req.user.role !== 'depositor' && req.user.role !== 'withdrawer' && req.user.role !== 'cajero' && req.user.role !== 'comunidad') {
@@ -7080,7 +7080,7 @@ const adminMiddleware = (req, res, next) => {
   if (req.user.role !== 'admin' && req.method !== 'GET' && req.method !== 'HEAD') {
     // #995 (seguridad): sin las barras del final — Express (no estricto) atiende /api/users/<id>/ igual que /api/users/<id> y la regla con $
     // no la veía: un agente podía borrar clientes o cambiarles el teléfono (y recuperar la clave por SMS) con una barra al final.
-    const p = String(req.originalUrl || req.url || '').split('?')[0].replace(/\/+$/, '');
+    const p = String(req.originalUrl || req.url || '').split(/[?#]/)[0].replace(/\/+$/, ''); // #1173c: idem (con '#')
     if (STAFF_DENY_MUTATIONS.some((re) => re.test(p))) { logger.warn(`[authz] ${req.user.username} (${req.user.role}) intentó ${req.method} ${p}`); return res.status(403).json({ error: 'Solo el administrador general puede hacer esto.' }); }
   }
   next();
@@ -7202,6 +7202,16 @@ async function _dniCbuKeyOn() {
   return on;
 }
 
+// #1173c: lectura de la llave SIN memoria, para las rutas que ESCRIBEN (modo, DNI a mano, recorrida): al apagar, otra instancia
+// no sigue aceptando escrituras durante los 30 s de la memoria. Si la base no contesta TIRA (quien escribe no sigue). De paso
+// refresca la memoria de esta instancia.
+async function _dniCbuKeyOnFresh() {
+  const raw = await _cfgStrict(DNI_CBU_KEY);
+  const on = !!(raw && typeof raw === 'object' && raw.enabled === true);
+  _dniCbuKeyCache = { at: Date.now(), on };
+  return on;
+}
+
 // Config ACTIVA (llave prendida + completa) o null. Con la llave apagada no toca la base.
 async function _dniCbuActive() {
   if (!(await _dniCbuKeyOn())) return null;
@@ -7245,9 +7255,18 @@ function _dniCbuDep(label, fn, fallback) {
 // Documentos y nombres que el BANCO informa como nuestros: destinatario de las transferencias ENTRANTES y originante de las
 // SALIENTES (pagos nuestros). Se detectan solos, con memoria de 15 min por instancia; si la consulta falla queda lo anterior.
 const DNI_CBU_OWN_AUTO_MS = 15 * 60 * 1000;
-let _dniCbuOwnAutoCache = { at: 0, docs: [], names: [], ok: false }; // `ok` = se pudo leer el banco al menos una vez (#242c)
+const DNI_CBU_OWN_STALE_MS = 60 * 60 * 1000; // #242d: fallando hace más de esto ⇒ la tarjeta lo avisa
+let _dniCbuOwnAutoBusy = null; // #242d: lectura en curso (promesa compartida)
+// `ok` = se pudo leer el banco al menos una vez (#242c). `failSince` = desde cuándo viene fallando la relectura (0 = la última salió bien, #242d).
+let _dniCbuOwnAutoCache = { at: 0, docs: [], names: [], ok: false, failSince: 0 };
 async function _dniCbuOwnAuto() {
   if (Date.now() - _dniCbuOwnAutoCache.at < DNI_CBU_OWN_AUTO_MS) return _dniCbuOwnAutoCache;
+  // #242d: UNA sola lectura en curso por instancia. Los que llegan mientras tanto esperan esa misma (antes cada comprobante
+  // lanzaba sus dos consultas justo cuando la base estaba lenta). `_dniCbuOwnAutoRead` nunca tira; la promesa se suelta al terminar.
+  if (!_dniCbuOwnAutoBusy) _dniCbuOwnAutoBusy = _dniCbuOwnAutoRead().finally(() => { _dniCbuOwnAutoBusy = null; });
+  return _dniCbuOwnAutoBusy;
+}
+async function _dniCbuOwnAutoRead() {
   try {
     const since = new Date(Date.now() - 120 * 24 * 3600 * 1000);
     const grp = (dir, doc, name) => BankMovement.aggregate([
@@ -7262,10 +7281,12 @@ async function _dniCbuOwnAuto() {
       if (typeof d === 'string' && d.trim()) docs.add(d.trim());
       if (typeof n === 'string' && n.trim().length >= 3) names.add(n.trim());
     }
-    _dniCbuOwnAutoCache = { at: Date.now(), docs: [...docs], names: [...names], ok: true };
+    _dniCbuOwnAutoCache = { at: Date.now(), docs: [...docs], names: [...names], ok: true, failSince: 0 };
   } catch (e) {
-    logger.warn(`[dni-cbu] no se pudieron leer los documentos propios del banco (${e.message}): se usa lo anterior`);
-    _dniCbuOwnAutoCache = Object.assign({}, _dniCbuOwnAutoCache, { at: Date.now() - DNI_CBU_OWN_AUTO_MS + 60000 }); // reintenta en 1 min
+    const prev = _dniCbuOwnAutoCache;
+    logger.warn(`[dni-cbu] no se pudieron leer los documentos propios del banco (${e && e.message}): ${prev.ok ? 'se sigue usando la última lista leída' : 'todavía no hay ninguna lista leída, no se toma ningún DNI solo'}`);
+    // reintenta en 1 min; `failSince` conserva el PRIMER fallo de la racha (#242d)
+    _dniCbuOwnAutoCache = Object.assign({}, prev, { at: Date.now() - DNI_CBU_OWN_AUTO_MS + 60000, failSince: prev.failSince || Date.now() });
   }
   return _dniCbuOwnAutoCache;
 }
@@ -7296,7 +7317,7 @@ async function _dniCbuOwn(cfg) {
   const cbus = [...tk.cbus], aliases = [...tk.aliases];
   if (cfg && cfg.cbu) cbus.push(cfg.cbu);
   if (cfg && cfg.alias) aliases.push(cfg.alias);
-  return { docs: dniCbu.ownDocSet(docs), names: names.filter((n) => typeof n === 'string' && n.trim()), cbus, aliases, autoDocs: auto.docs.length, autoOk: auto.ok === true };
+  return { docs: dniCbu.ownDocSet(docs), names: names.filter((n) => typeof n === 'string' && n.trim()), cbus, aliases, autoDocs: auto.docs.length, autoOk: auto.ok === true, autoFailSince: Number(auto.failSince) || 0 };
 }
 
 // Alerta visible para el admin general (tarjeta de COMANDOS): últimas 30. Escritura atómica (varias instancias).
@@ -7314,7 +7335,21 @@ const _DNI_SRC_LABEL = { bank: 'por el banco (CUIT/CUIL de quien transfirió)', 
 const _DNI_SEE = 'El número se ve en el cartel 🏦 de este chat.';
 // Cómo se acredita lo que entra a la cuenta especial (y cómo queda bien en el cierre, #1001). Texto propio de este repo: acá la
 // carga a mano pregunta "¿En qué cuenta entró la plata?" (cuentas del cierre), no "origen: otro banco" como en el repo de origen.
-const _DNI_CBU_HAND = 'Esa cuenta NO tiene carga automática: verificá que la plata entró en ESA cuenta y cargá a mano eligiéndola en "¿En qué cuenta entró la plata?" (tiene que estar cargada como cuenta secundaria en Cierres → Cuentas del cierre; si queda "Cuenta principal", el cierre la marca como carga sin transferencia).';
+// #1173c: UN solo camino descrito (el que deja la carga en la cuenta correcta): el comprobante a la cuenta especial va a
+// "Cargas pendientes" y al confirmarlo ahí la carga se anota en ESA cuenta (`_dniCbuReviewAccount`).
+const _DNI_CBU_HAND = 'Esa cuenta NO tiene carga automática: los comprobantes a esa cuenta van directo a "Cargas pendientes". Verificá que la plata entró en ESA cuenta y confirmalos ahí: la carga se anota sola en la cuenta especial (tiene que estar cargada como cuenta secundaria en Cierres → Cuentas del cierre; si no lo está, queda como "Cuenta principal" y el cierre la marca como carga sin transferencia).';
+// Cuenta del cierre que le corresponde a un comprobante `special_cbu` al confirmarlo en Cargas pendientes. El comprobante puede
+// mostrar el alias o el CBU recortado (con eso `_bankAccountForCbu(c.destCbu)` cae en 'main'): se usa el CBU de `Config['dniCbu']`
+// leído EN EL MOMENTO (estricto). Devuelve el id de la cuenta o null (= lo de siempre) si no es special_cbu, la config ya no
+// tiene CBU o no se pudo leer.
+async function _dniCbuReviewAccount(c) {
+  try {
+    if (!c || c.bankMatchStatus !== 'special_cbu') return null;
+    const cfg = dniCbu.normalizeConfig(await _cfgStrict(DNI_CBU_KEY));
+    if (!cfg || _digits(cfg.cbu).length !== 22) return null;
+    return await _bankAccountForCbu(cfg.cbu);
+  } catch (e) { logger.warn(`[dni-cbu] cuenta del cierre de un comprobante special_cbu: ${e && e.message}`); return null; }
+}
 
 /**
  * Aplica un DNI ya NORMALIZADO a un usuario respetando la jerarquía (manual > bank > comprobante). Escrituras CONDICIONALES a
@@ -7415,6 +7450,10 @@ async function _dniCbuLearnFromMovement(movementId, userId, opts) {
     // `chargeSource` no se lee de la base (acá no existe): lo pone ESTA verificación, y solo si el vínculo es el automático.
     const m = m0 ? Object.assign({}, m0, { chargeSource: _dniCbuAutoLinked(m0, comp) ? 'auto' : null }) : m0;
     const own = (opts && opts.own) || await _dniCbuOwn(cfg);
+    // #242d: misma defensa que el comprobante (#242c). Sin haber podido leer del banco qué documentos son NUESTROS, del banco
+    // tampoco se aprende (ante la duda, sin DNI). Lo del BANCO se recupera corriendo la recorrida (camina BankMovement); lo de
+    // un COMPROBANTE de ese rato NO lo recupera nadie: ese cliente sigue con el CBU de todos (lado seguro) o se le carga a mano.
+    if (!own.autoOk) { logger.info(`[dni-cbu] movimiento ${movementId}: documento NO tomado (todavía no se pudieron leer los documentos propios del banco)`); return { op: 'none', skip: 'own_unknown' }; }
     let r = dniCbu.docFromMovement(m, userId, own.docs);
     if (r.needLookup) {
       if (opts && opts.noLookup) return { op: 'none', skip: 'hay que consultarle a Coelsa (no se hace en la recorrida)' };
@@ -7518,9 +7557,13 @@ const _dniCbuRole = (can) => (req, res, next) => {
   if (!req.user || !can(req.user.role)) return res.status(403).json({ error: 'Sin permiso.' });
   next();
 };
-const _dniCbuAdminMw = [authMiddleware, adminMiddleware, _dniCbuGate, _dniCbuRole(dniCbu.canAdmin)];
+// #1173c: lo que ESCRIBE (DNI a mano, recorrida, modo) lee la llave SIN memoria; lo que solo lee (la ficha) usa la memoria de 30 s.
+const _dniCbuGateFresh = async (req, res, next) => {
+  try { if (!(await _dniCbuKeyOnFresh())) return _dniCbuOff(res); next(); } catch (_) { res.status(503).json({ error: 'No se pudo comprobar si la función está prendida. Probá de nuevo.' }); }
+};
+const _dniCbuAdminMw = [authMiddleware, adminMiddleware, _dniCbuGateFresh, _dniCbuRole(dniCbu.canAdmin)];
 const _dniCbuViewMw = [authMiddleware, adminMiddleware, _dniCbuGate, _dniCbuRole(dniCbu.canView)];
-const _dniCbuModeMw = [authMiddleware, adminMiddleware, _dniCbuGate, _dniCbuRole(dniCbu.canSetMode)];
+const _dniCbuModeMw = [authMiddleware, adminMiddleware, _dniCbuGateFresh, _dniCbuRole(dniCbu.canSetMode)];
 // La tarjeta de configuración ES la llave en este repo: no puede quedar detrás de la llave (no habría cómo prenderla).
 const _dniCbuConfigMw = [authMiddleware, adminMiddleware, _dniCbuRole(dniCbu.canAdmin)];
 
@@ -7553,10 +7596,16 @@ async function _dniCbuPanelState() {
   } catch (_) {}
   // Documentos NUESTROS: los cargados a mano + los que se detectan solos. Sin ninguno, la defensa "ese documento es nuestro"
   // queda solo en los nombres y en el destino del comprobante: se avisa en la tarjeta.
-  let own = null; const warnings = [];
-  try { const o = await _dniCbuOwn(cfg); own = { manual: cfg.ownDocs.length, auto: o.autoDocs, total: o.docs.size, names: o.names.length }; } catch (e) { logger.warn(`[dni-cbu] documentos propios: ${e.message}`); }
+  let own = null, staleMs = 0; const warnings = [];
+  try { const o = await _dniCbuOwn(cfg); own = { manual: cfg.ownDocs.length, auto: o.autoDocs, total: o.docs.size, names: o.names.length, autoOk: o.autoOk === true, failSince: o.autoFailSince ? new Date(o.autoFailSince).toISOString() : null }; staleMs = o.autoFailSince ? Date.now() - o.autoFailSince : 0; } catch (e) { logger.warn(`[dni-cbu] documentos propios: ${e.message}`); }
   if (cfg.enabled && own && own.total === 0) warnings.push('No hay ningún documento NUESTRO cargado ni detectado: completá "Documentos NUESTROS" con el CUIT/CUIL de los titulares de TODAS las cuentas (la de todos, las del banco automático y la especial). Sirve para no anotarle a un cliente el documento de una cuenta nuestra.');
   if (cfg.enabled && !own) warnings.push('No se pudieron revisar los documentos NUESTROS. Recargá la tarjeta.');
+  // #242d: que el admin general SEPA que mientras tanto no se está aprendiendo ningún DNI solo.
+  if (cfg.enabled && own && own.autoOk === false) warnings.push('Todavía no se pudieron leer del banco los documentos NUESTROS: mientras tanto NO se toma ningún DNI solo (ni del banco ni de los comprobantes). Se reintenta cada minuto. Cuando este aviso se vaya: para las transferencias del banco tocá "🔎 Tomar DNI de transferencias anteriores"; los comprobantes de este rato NO se recuperan solos (esos clientes siguen con el CBU de todos; si hace falta, cargales el DNI a mano). Si el aviso sigue, avisale al desarrollador.');
+  // #242d: la lista se leyó alguna vez pero hace rato que no se puede RELEER. Se sigue usando (es lo correcto), pero que se sepa.
+  if (cfg.enabled && own && own.autoOk === true && staleMs > DNI_CBU_OWN_STALE_MS) warnings.push(`Hace ${Math.floor(staleMs / 3600000)} h que no se pueden releer del banco los documentos NUESTROS: se sigue usando la última lista leída (si en ese tiempo se sumó una cuenta nuestra nueva, cargá su CUIT/CUIL a mano en "Documentos NUESTROS"). Avisale al desarrollador.`);
+  // #1173c: sin la cuenta especial en "Cuentas del cierre", lo confirmado en Cargas pendientes queda como "Cuenta principal".
+  try { if (cfg.active && (await _bankAccountForCbu(cfg.cbu)) === 'main') warnings.push('La cuenta especial NO está cargada como cuenta secundaria en Cierres → Cuentas del cierre (con su CBU de 22 dígitos): hasta que la cargues, lo que se confirme en "Cargas pendientes" queda anotado como "Cuenta principal" y el cierre lo marca como carga sin transferencia.'); } catch (_) {}
   return { config: cfg, saved: !!raw, coverage: await _dniCbuCoverage(), alerts, counts, own, warnings, sharedMax: dniCbu.SHARED_MAX, otherAlertAt: dniCbu.OTHER_ALERT_AT };
 }
 
@@ -7576,6 +7625,9 @@ app.get('/api/admin/dni-cbu/config', ..._dniCbuConfigMw, async (req, res) => {
 // SÓLO el dueño del panel (`OWNER_ONLY_MUTATIONS`, #1124), igual que el CBU de todos.
 app.post('/api/admin/dni-cbu/config', ..._dniCbuConfigMw, async (req, res) => {
   try {
+    // #1173c: defensa PROPIA de la ruta (lista de permitidos), además de `OWNER_ONLY_MUTATIONS` del middleware: esa lista compara
+    // el texto de la URL y ya se la pudo esquivar una vez (`/config#x`). Decide a qué cuenta transfieren los clientes ⇒ sólo el dueño.
+    if (!req.user || req.user.role !== 'admin' || !_isPanelOwner(req)) return res.status(403).json({ error: 'Esto lo cambia sólo el dueño del panel.' });
     const tk = await _dniCbuTaken();
     const p = dniCbu.parseConfig(req.body, { taken: tk.cbus, takenAliases: tk.aliases });
     if (!p.ok) return res.status(400).json({ error: p.error, needsConfirm: p.needsConfirm || undefined });
@@ -7621,6 +7673,7 @@ app.get('/api/admin/dni-cbu/user/:userId', ..._dniCbuViewMw, async (req, res) =>
 // Modo manual: 'special' (CBU especial) | 'normal' (CBU de todos) | 'auto' (según el DNI). Lo cambian admin, depositor y cajero.
 app.post('/api/admin/dni-cbu/user/:userId/mode', ..._dniCbuModeMw, async (req, res) => {
   try {
+    if (!req.user || !dniCbu.canSetMode(req.user.role)) return res.status(403).json({ error: 'Sin permiso.' }); // #1173c: el rol también ADENTRO de la ruta
     const mode = req.body && req.body.mode;
     if (typeof mode !== 'string' || !dniCbu.CBU_MODES.includes(mode)) return res.status(400).json({ error: 'Modo inválido (auto | special | normal).' });
     const userId = String(req.params.userId);
@@ -7641,6 +7694,7 @@ app.post('/api/admin/dni-cbu/user/:userId/mode', ..._dniCbuModeMw, async (req, r
 // Borrarlo = "volver a aprenderlo": la próxima transferencia o comprobante lo vuelve a cargar.
 app.post('/api/admin/dni-cbu/user/:userId/dni', ..._dniCbuAdminMw, async (req, res) => {
   try {
+    if (!req.user || !dniCbu.canAdmin(req.user.role)) return res.status(403).json({ error: 'Sin permiso.' }); // #1173c: el rol también ADENTRO de la ruta
     const b = req.body || {};
     const userId = String(req.params.userId);
     const u = await User.findOne({ id: userId }).select('id username role +dni +dniSource').lean();
@@ -7676,6 +7730,7 @@ app.post('/api/admin/dni-cbu/user/:userId/dni', ..._dniCbuAdminMw, async (req, r
 let _dniCbuBackfillBusy = false;
 const DNI_CBU_BACKFILL_BATCH = 300;
 app.post('/api/admin/dni-cbu/backfill', ..._dniCbuAdminMw, async (req, res) => {
+  if (!req.user || !dniCbu.canAdmin(req.user.role)) return res.status(403).json({ error: 'Sin permiso.' }); // #1173c: el rol también ADENTRO de la ruta
   if (_dniCbuBackfillBusy) return res.status(409).json({ error: 'Ya hay una recorrida en curso en esta instancia. Esperá a que termine.' });
   _dniCbuBackfillBusy = true;
   try {
@@ -7684,6 +7739,9 @@ app.post('/api/admin/dni-cbu/backfill', ..._dniCbuAdminMw, async (req, res) => {
     const b = req.body || {};
     let after = new Date(0);
     if (typeof b.after === 'string' && b.after) { const d = new Date(b.after); if (!isNaN(d.getTime())) after = d; }
+    const own = await _dniCbuOwn(cfg);
+    // #242d: sin la lista de documentos NUESTROS no se recorre NADA — se mira ANTES de buscar la tanda — y no se avanza (no se saltea ninguna transferencia).
+    if (!own.autoOk) return res.status(503).json({ code: 'OWN_UNKNOWN', error: 'Todavía no se pudieron leer del banco los documentos NUESTROS, así que no se tomó ningún DNI. No se perdió nada: probá de nuevo en un minuto.' });
     // Acá no hay `chargeSource` para filtrar en la consulta: se traen las acreditadas y el vínculo automático se verifica una
     // por una contra su comprobante (`_dniCbuAutoLinked`); las que no lo cumplen cuentan como "sin dato".
     const rows = await BankMovement.find({ direction: 'Inbound', matchStatus: { $in: dniCbu.LINK_STATES }, createdAt: { $gt: after } })
@@ -7691,7 +7749,6 @@ app.post('/api/admin/dni-cbu/backfill', ..._dniCbuAdminMw, async (req, res) => {
     const cids = [...new Set(rows.map((m) => m.matchedComprobanteId).filter((x) => typeof x === 'string' && x))];
     const comps = cids.length ? await Comprobante.find({ id: { $in: cids } }).select(DNI_CBU_LINK_FIELDS).maxTimeMS(20000).lean() : [];
     const compBy = new Map(comps.map((c) => [c.id, c]));
-    const own = await _dniCbuOwn(cfg);
     const sum = { seen: rows.length, set: 0, upgrade: 0, replace: 0, other: 0, shared: 0, skipped: 0 };
     const started = Date.now();
     let last = null, cut = false;
@@ -19438,6 +19495,7 @@ async function _supportReceiptDiagnose(userId, act) {
       }
       if (p.autoCharged || p.reviewStatus === 'confirmed') return { kind: 'charged', amount: p.amount, info: `su comprobante de ${money(p.amount)} se acreditó recién` };
       if (!(Number(p.amount) > 0)) return { kind: 'unreadable', info: 'mandó un comprobante que no se pudo leer (sin monto): tiene que reenviarlo bien o lo revisa una persona' };
+      if (p.bankMatchStatus === 'special_cbu') return { kind: 'review', amount: p.amount, info: `su comprobante de ${money(p.amount)} está en revisión manual (lo acredita una persona: esa transferencia no se carga sola)` }; // #1173c: nunca "apenas entra se acredita sola"
       if (p.bankMatchStatus === 'needs_review') return { kind: 'review', amount: p.amount, info: `su comprobante de ${money(p.amount)} está en revisión manual (posible carga repetida)` };
       return { kind: 'no_transfer', amount: p.amount, info: `su comprobante de ${money(p.amount)} está recibido pero en el banco todavía NO figura una transferencia que coincida (monto y titular)` };
     }
@@ -28022,7 +28080,7 @@ app.post('/api/admin/deposit-reviews/:id/confirm', authMiddleware, depositorMidd
       const mv = await BankMovement.findOne({ movementId: c.matchedMovementId }).select('movementId coelsaCode externalId').lean();
       if (mv) _reference = `vip-hg-${String(mv.coelsaCode || mv.externalId || '').trim() || mv.movementId}`;
     }
-    await _agentDepositHandler(req, proxy, { userId: c.userId, amount, bonus: Number(req.body && req.body.bonus) || 0, platform: req.body && req.body.platform, description: `Carga automática · confirmada por ${req.user.username || 'agente'}`, _fromReviewId: id, _reference, _payer: { cbu: c.originCbu, cuit: c.originCuit, name: c.originHolder } /* #1033 */, bankAccount: (req.body && req.body.bankAccount) || await _bankAccountForCbu(c.destCbu) }); // #1001
+    await _agentDepositHandler(req, proxy, { userId: c.userId, amount, bonus: Number(req.body && req.body.bonus) || 0, platform: req.body && req.body.platform, description: `Carga automática · confirmada por ${req.user.username || 'agente'}`, _fromReviewId: id, _reference, _payer: { cbu: c.originCbu, cuit: c.originCuit, name: c.originHolder } /* #1033 */, bankAccount: (req.body && req.body.bankAccount) || (await _dniCbuReviewAccount(c)) || await _bankAccountForCbu(c.destCbu) }); // #1001 · #1173c: un comprobante special_cbu va a la cuenta ESPECIAL aunque mostrara el alias o el CBU recortado
     if (out.status !== 200 || !out.json || out.json.error) {
       await Comprobante.updateOne({ id }, { $set: { reviewStatus: 'pending', reviewResolution: null, reviewedBy: null, reviewedAt: null } });
       return res.status(out.status && out.status !== 200 ? out.status : 400).json({ error: (out.json && out.json.error) || 'No se pudo cargar' });

@@ -392,9 +392,9 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     };
     const BankMovement = {
       findOne: (f) => q(() => { syncComps(); return W.movs.find((m) => MM.matches(m, f)) || null; }),
-      find: (f) => q((sel, c) => (syncComps(), W.movs).filter((m) => MM.matches(m, f)).sort((a, b) => a.createdAt - b.createdAt).slice(0, c._lim || 1e9)),
+      find: (f) => q((sel, c) => { W.movFinds = (W.movFinds || 0) + 1; return (syncComps(), W.movs).filter((m) => MM.matches(m, f)).sort((a, b) => a.createdAt - b.createdAt).slice(0, c._lim || 1e9); }),
       // dos consultas: la cobertura por banco (tarjeta) y los documentos / nombres que el banco informa como NUESTROS
-      aggregate: (pipe) => ({ option: async (opt) => { const g = pipe[1].$group._id; if (!(g && g.d)) return [{ _id: 'hgcash', total: 4, withDoc: 1 }]; W.aggs++; W.aggOpt = opt; if (W.aggDown) throw new Error('operation exceeded time limit'); W.aggSeen = (W.aggSeen || []).concat([[pipe[0].$match.direction, g.d, g.n]]); return (W.ownAgg[pipe[0].$match.direction] || []).map((x) => ({ _id: { d: x[0], n: x[1] } })); } })
+      aggregate: (pipe) => ({ option: async (opt) => { const g = pipe[1].$group._id; if (!(g && g.d)) return [{ _id: 'hgcash', total: 4, withDoc: 1 }]; W.aggs++; W.aggOpt = opt; if (W.aggWait) await W.aggWait; if (W.aggDown) throw new Error('operation exceeded time limit'); W.aggSeen = (W.aggSeen || []).concat([[pipe[0].$match.direction, g.d, g.n]]); return (W.ownAgg[pipe[0].$match.direction] || []).map((x) => ({ _id: { d: x[0], n: x[1] } })); } })
     };
     const Config = { updateOne: async (f, upd) => { W.writes.push(['config', f.key, upd]); const k = f.key; W.cfgs[k] = W.cfgs[k] || { items: [] }; W.cfgs[k].items.push(...upd.$push['value.items'].$each); } };
     // PICAROJA: la llave ES `Config['dniCbu'].enabled` (no hay featureFlags). `W.flag === false` = guardado con `enabled:false`.
@@ -422,7 +422,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     const routes = {};
     const app = { get: (p2, ...h) => { routes['GET ' + p2] = h; }, post: (p2, ...h) => { routes['POST ' + p2] = h; } };
     const deps = {
-      app, _cfgStrict, Comprobante, _isPanelOwner: (req) => !!(req && req.user && req.user.role === 'admin' && req.user.owner !== false), dniCbu: W.svc || D, getConfig, setConfig, User, BankMovement, Config,
+      app, _cfgStrict, Comprobante, _bankAccountForCbu: async (cbu) => { W.acctAsked = (W.acctAsked || []).concat([cbu]); return W.bankAcct ? W.bankAcct(cbu) : ((!W.noAcct && String(cbu).replace(/\D/g, '') === CBU_SP) ? 'acc-especial' : 'main'); } /* por defecto la cuenta especial ESTÁ en Cuentas del cierre; `noAcct` = no está */, _isPanelOwner: (req) => !!(req && req.user && req.user.role === 'admin' && req.user.owner !== false), dniCbu: W.svc || D, getConfig, setConfig, User, BankMovement, Config,
       logger: { info: (m) => W.logs.push(m), warn: (m) => W.logs.push(m), error: (m) => W.logs.push(m), debug() {} },
       _emitAdminOnlyChatNote: async (uid, un, txt) => { W.notes.push([uid, un, txt]); },
       _fpList: () => W.fp, _fpCuitOf: (a) => a.cuit || null, _fpHolderOf: (a) => a.titular || null, _fpAccountCvus: (a) => [a.fromCvu].filter(Boolean), _hgAccounts: W.hg, _digits: (s) => String(s || '').replace(/\D/g, ''),
@@ -431,8 +431,10 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
       authMiddleware: (req, res, next) => (req.user ? next() : res.status(401).json({ error: 'Token requerido' })),
       adminMiddleware: (req, res, next) => (['admin', 'depositor', 'withdrawer', 'cajero', 'comunidad'].includes(req.user.role) ? next() : res.status(403).json({ error: 'Acceso denegado. Solo administradores.' }))
     };
+    // reloj propio (solo si el caso lo pide): para probar la memoria y el reintento de `_dniCbuOwnAuto` sin esperar
+    if (W.clock) { const RD = Date; deps.Date = class extends RD { constructor(...a) { if (a.length) super(...a); else super(W.clock.t); } static now() { return W.clock.t; } }; }
     const names = Object.keys(deps);
-    const X = new Function(...names, (W.src || block) + '\nreturn { _dniCbuActive, _dniCbuKeyOn, _dniCbuAutoLinked, _cbuForUser, _dniCbuApply, _dniCbuLearnFromMovement, _dniCbuComprobanteDest, _dniCbuLearnFromComprobante, _dniCbuAfterComprobante, _dniCbuComprobanteNotes, _dniCbuDecorateUsers, _dniCbuOwn, _dniCbuOwnAuto, _dniCbuTaken };')(...names.map((n) => deps[n])); // eslint-disable-line no-new-func
+    const X = new Function(...names, (W.src || block) + '\nreturn { _dniCbuActive, _dniCbuKeyOn, _dniCbuKeyOnFresh, _dniCbuReviewAccount, _dniCbuAutoLinked, _cbuForUser, _dniCbuApply, _dniCbuLearnFromMovement, _dniCbuComprobanteDest, _dniCbuLearnFromComprobante, _dniCbuAfterComprobante, _dniCbuComprobanteNotes, _dniCbuDecorateUsers, _dniCbuOwn, _dniCbuOwnAuto, _dniCbuTaken };')(...names.map((n) => deps[n])); // eslint-disable-line no-new-func
     const call = async (key, req) => {
       const res = { code: 200, body: null, headers: {}, set(k, v) { this.headers[k] = v; }, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
       const hs = routes[key]; if (!hs) throw new Error('ruta no registrada: ' + key);
@@ -521,7 +523,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
   r = await E.X._dniCbuLearnFromMovement('mv-1', 'u-none');
   let u = E.W.users.find((x) => x.id === 'u-none');
   t('banco: cliente sin DNI + transferencia acreditada con CUIT en rango ⇒ se guarda el DNI (no el CUIT), fuente, fecha y rastro', r.op === 'set' && u.dni === '45111222' && u.dniSource === 'bank' && u.dniAt instanceof Date && u.dniRef === 'mov:mv-1');
-  t('banco: … y pasa a ver el CBU especial, con aviso al cajero SIN el DNI (ni enmascarado: la nota la ven todos los roles del panel) y con cómo cargarlo para el cierre diario', (await E.X._cbuForUser('u-none')).special === true && E.W.notes.length === 1 && /CBU ESPECIAL/.test(E.W.notes[0][2]) && !/\d{3}/.test(E.W.notes[0][2]) && !E.W.notes[0][2].includes('••') && /cartel 🏦/.test(E.W.notes[0][2]) && /¿En qué cuenta entró la plata\?/.test(E.W.notes[0][2]) && /Cuentas del cierre/.test(E.W.notes[0][2]));
+  t('banco: … y pasa a ver el CBU especial, con aviso al cajero SIN el DNI (ni enmascarado: la nota la ven todos los roles del panel) y con cómo cargarlo para el cierre diario', (await E.X._cbuForUser('u-none')).special === true && E.W.notes.length === 1 && /CBU ESPECIAL/.test(E.W.notes[0][2]) && !/\d{3}/.test(E.W.notes[0][2]) && !E.W.notes[0][2].includes('••') && /cartel 🏦/.test(E.W.notes[0][2]) && /confirmalos ahí/.test(E.W.notes[0][2]) && /"Cargas pendientes"/.test(E.W.notes[0][2]) && !/cargá a mano/.test(E.W.notes[0][2]) && /Cuentas del cierre/.test(E.W.notes[0][2]));
   t('banco: el DNI nunca va en claro al log', E.W.logs.length > 0 && !E.W.logs.some((l) => /45111222/.test(l)));
   E.W.movs.push(mvIn({ movementId: 'mv-2', fromCUIT: mkCuit('27', 33444555) }));
   r = await E.X._dniCbuLearnFromMovement('mv-2', 'u-none'); u = E.W.users.find((x) => x.id === 'u-none');
@@ -676,6 +678,79 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     const rb = await Zb.call('POST /api/admin/dni-cbu/backfill', { user: as('admin'), body: {} });
     t('recorrida (PICAROJA): toma el DNI solo de las vinculadas por comprobante leído (la de confianza queda sin dato)', rb.code === 200 && rb.body.summary.seen === 2 && rb.body.summary.set === 1 && Zb.W.users.find((x) => x.id === 'u-none').dni === '45111222' && Zb.W.users.find((x) => x.id === 'u-out').dni === '95123456');
   }
+  // ---- #1173c (auditoría de la réplica): H1 '#' en la URL, dueño ADENTRO de la ruta, llave sin memoria al escribir, H2, H3
+  {
+    const amSrc = between(srv, 'const adminMiddleware = (req, res, next) => {', '\n};') + '\n};';
+    const lst = (name) => { const i = srv.indexOf('const ' + name + ' = ['); const j = srv.indexOf('\n];', i); return new Function('return ' + srv.slice(i + ('const ' + name + ' = ').length, j) + '\n]')(); }; // eslint-disable-line no-new-func
+    const mkAm = (src) => new Function('OWNER_ONLY_MUTATIONS', 'STAFF_DENY_MUTATIONS', '_isPanelOwner', 'logger', src + '\nreturn adminMiddleware;')(lst('OWNER_ONLY_MUTATIONS'), lst('STAFF_DENY_MUTATIONS'), (req) => req.user.owner === true, { warn() {} }); // eslint-disable-line no-new-func
+    const pass = (am, url, user, method) => { let code = 'next'; am({ method: method || 'POST', originalUrl: url, user }, { status(c) { code = c; return this; }, json() { return this; } }, () => {}); return code; };
+    const am = mkAm(amSrc), amOld = mkAm(mut(mut(amSrc, "split(/[?#]/)[0].replace(/\\/+$/, ''); // #1173c: también", "split('?')[0].replace(/\\/+$/, ''); // también"), "split(/[?#]/)[0].replace(/\\/+$/, ''); // #1173c: idem", "split('?')[0].replace(/\\/+$/, ''); // idem"));
+    const notOwner = { role: 'admin', username: 'otro', owner: false }, owner = { role: 'admin', username: 'jefe', owner: true }, dep = { role: 'depositor', username: 'caja' };
+    const tails = ['', '#x', '#', '?a#b', '?a=1', '/', '/#x', '//?x#y'];
+    for (const base0 of ['/api/admin/dni-cbu/config', '/api/admin/cbu']) {
+      t('H1 ' + base0 + ': un admin que NO es el dueño rebota con cualquier cola (#x, #, ?a#b, barra); el dueño pasa', tails.every((x) => pass(am, base0 + x, notOwner) === 403) && tails.every((x) => pass(am, base0 + x, owner) === 'next'));
+      t('H1 ' + base0 + ': con %23 (no es un "#": Express no atiende esa ruta) el middleware contesta lo MISMO que antes', pass(am, base0 + '%23', notOwner) === pass(amOld, base0 + '%23', notOwner) && pass(am, base0 + '%23x', dep) === pass(amOld, base0 + '%23x', dep));
+      t('mutación (H1) ' + base0 + ': recortar solo en "?" → el "#x" pasa (se nota)', pass(amOld, base0 + '#x', notOwner) === 'next' && pass(amOld, base0 + '#', notOwner) === 'next' && pass(amOld, base0 + '?a#b', notOwner) === 403);
+    }
+    t('H1 staff: config / recorrida / DNI a mano con "#x" rebotan para cargas (lista central); el modo no', ['/api/admin/dni-cbu/config#x', '/api/admin/dni-cbu/backfill#', '/api/admin/dni-cbu/user/u1/dni#x', '/api/users/u1#x'].every((u) => pass(am, u, dep) === 403) && pass(am, '/api/admin/dni-cbu/user/u1/mode#x', dep) === 'next' && pass(amOld, '/api/admin/dni-cbu/user/u1/dni#x', dep) === 'next');
+    t('H1: los GET no cambian (el recorte solo corre al escribir)', pass(am, '/api/admin/dni-cbu/config#x', notOwner, 'GET') === 'next');
+    // dueño ADENTRO de la ruta (el arnés tiene un adminMiddleware falso que deja pasar: es justo el caso "se esquivó el middleware")
+    const body = { enabled: true, desde: '40000000', hasta: '60000000', banco: 'B', titular: 'T', cbu: CBU_SP };
+    let Z = base(); let x = await Z.call('POST /api/admin/dni-cbu/config', { user: Object.assign(as('admin'), { owner: false }), body });
+    t('H1b: POST config con un admin que no es el dueño ⇒ 403 DENTRO de la ruta y no guarda', x.code === 403 && Z.W.writes.length === 0);
+    Z = base({ src: mut(block, "if (!req.user || req.user.role !== 'admin' || !_isPanelOwner(req)) return res.status(403).json({ error: 'Esto lo cambia sólo el dueño del panel.' });", '') }); x = await Z.call('POST /api/admin/dni-cbu/config', { user: Object.assign(as('admin'), { owner: false }), body });
+    t('mutación (H1b): sin el chequeo propio → guarda (se nota)', x.code === 200 && Z.W.writes.some((w) => w[0] === 'setConfig'));
+    t('H1b: el rol también se mira adentro de modo / DNI / recorrida', /\/mode', \.\.\._dniCbuModeMw, async \(req, res\) => \{\n  try \{\n    if \(!req\.user \|\| !dniCbu\.canSetMode\(req\.user\.role\)\)/.test(block) && /\/dni', \.\.\._dniCbuAdminMw, async \(req, res\) => \{\n  try \{\n    if \(!req\.user \|\| !dniCbu\.canAdmin\(req\.user\.role\)\)/.test(block) && /\/backfill', \.\.\._dniCbuAdminMw, async \(req, res\) => \{\n  if \(!req\.user \|\| !dniCbu\.canAdmin\(req\.user\.role\)\)/.test(block));
+    // llave SIN memoria en lo que escribe
+    Z = base(); await Z.X._cbuForUser('u-in'); Z.W.flag = false; // otra instancia la apagó: la memoria de ESTA sigue diciendo "prendida"
+    const seen = await Z.call('GET /api/admin/dni-cbu/user/:userId', { user: as('depositor'), params: { userId: 'u-in' } });
+    const w0 = Z.W.writes.length;
+    const wm = await Z.call('POST /api/admin/dni-cbu/user/:userId/mode', { user: as('depositor'), params: { userId: 'u-none' }, body: { mode: 'special' } });
+    t('llave sin memoria: recién apagada, la ficha (lectura) todavía contesta por la memoria pero cambiar el MODO ⇒ 404 y no escribe', seen.code === 200 && wm.code === 404 && wm.body.code === 'FEATURE_OFF' && Z.W.writes.length === w0 && Z.W.users.find((u) => u.id === 'u-none').cbuMode === undefined);
+    t('llave sin memoria: … y esa lectura fresca apaga la memoria de la instancia (la ficha ya da 404)', (await Z.call('GET /api/admin/dni-cbu/user/:userId', { user: as('depositor'), params: { userId: 'u-in' } })).code === 404 && (await Z.X._cbuForUser('u-in')).special === false);
+    for (const [k, bd] of [['POST /api/admin/dni-cbu/user/:userId/dni', { dni: '45000999' }], ['POST /api/admin/dni-cbu/backfill', {}]]) {
+      Z = base({ movs: [mvIn()] }); await Z.X._cbuForUser('u-in'); Z.W.flag = false; const y = await Z.call(k, { user: as('admin'), params: { userId: 'u-none' }, body: bd });
+      t('llave sin memoria: recién apagada, ' + k + ' ⇒ 404 y no escribe', y.code === 404 && Z.W.writes.length === 0 && Z.W.users.find((u) => u.id === 'u-none').dni === undefined);
+    }
+    Z = base(); await Z.X._cbuForUser('u-in'); Z.W.keyDown = true; x = await Z.call('POST /api/admin/dni-cbu/user/:userId/mode', { user: as('depositor'), params: { userId: 'u-none' }, body: { mode: 'special' } });
+    t('llave sin memoria: si la base no deja leer la llave, lo que escribe NO sigue (503) aunque la memoria diga "prendida"', x.code === 503 && Z.W.writes.length === 0);
+    for (const [mw, k, bd, who] of [['_dniCbuModeMw', 'POST /api/admin/dni-cbu/user/:userId/mode', { mode: 'special' }, 'depositor'], ['_dniCbuAdminMw', 'POST /api/admin/dni-cbu/user/:userId/dni', { dni: '45000999' }, 'admin']]) {
+      const can = mw === '_dniCbuModeMw' ? 'canSetMode' : 'canAdmin';
+      Z = base({ src: mut(block, 'const ' + mw + ' = [authMiddleware, adminMiddleware, _dniCbuGateFresh, _dniCbuRole(dniCbu.' + can + ')];', 'const ' + mw + ' = [authMiddleware, adminMiddleware, _dniCbuGate, _dniCbuRole(dniCbu.' + can + ')];') }); await Z.X._cbuForUser('u-in'); Z.W.flag = false;
+      const y = await Z.call(k, { user: as(who), params: { userId: 'u-none' }, body: bd });
+      t('mutación (llave sin memoria): ' + mw + ' con la llave en memoria → escribe con la función apagada (se nota)', y.code === 200 && Z.W.writes.length > 0);
+    }
+    // H2: cuenta del cierre de un comprobante special_cbu
+    const acct = (cbu) => (String(cbu).replace(/\D/g, '') === CBU_SP ? 'acc-especial' : 'main');
+    Z = base({ bankAcct: acct });
+    const ra = [await Z.X._dniCbuReviewAccount({ bankMatchStatus: 'special_cbu', destCbu: CBU_SP }), await Z.X._dniCbuReviewAccount({ bankMatchStatus: 'special_cbu', destCbu: 'cuenta.especial' }), await Z.X._dniCbuReviewAccount({ bankMatchStatus: 'special_cbu', destCbu: '...' + CBU_SP.slice(-8) }), await Z.X._dniCbuReviewAccount({ bankMatchStatus: 'special_cbu', destCbu: null })];
+    t('H2: confirmar un comprobante special_cbu ⇒ la cuenta ESPECIAL aunque mostrara el alias, el CBU recortado o nada (se usa el CBU de la config, no el del comprobante)', ra.join() === 'acc-especial,acc-especial,acc-especial,acc-especial' && Z.W.acctAsked.every((c) => c === CBU_SP));
+    t('H2: un comprobante que NO es special_cbu, o sin comprobante ⇒ null (sigue lo de siempre)', (await Z.X._dniCbuReviewAccount({ bankMatchStatus: 'none', destCbu: CBU_SP })) === null && (await Z.X._dniCbuReviewAccount({ bankMatchStatus: 'needs_review' })) === null && (await Z.X._dniCbuReviewAccount(null)) === null);
+    Z = base({ bankAcct: acct }); Z.W.cfgs.dniCbu = { enabled: false }; const noCbu = await Z.X._dniCbuReviewAccount({ bankMatchStatus: 'special_cbu', destCbu: CBU_SP });
+    Z = base({ bankAcct: acct, keyDown: true }); const dbDown = await Z.X._dniCbuReviewAccount({ bankMatchStatus: 'special_cbu', destCbu: CBU_SP });
+    Z = base({ bankAcct: acct, flag: false }); const offKept = await Z.X._dniCbuReviewAccount({ bankMatchStatus: 'special_cbu', destCbu: 'cuenta.especial' });
+    t('H2: si la config ya no tiene CBU o no se pudo leer ⇒ null (lo de hoy); apagada pero con el CBU guardado ⇒ sigue siendo la especial', noCbu === null && dbDown === null && offKept === 'acc-especial');
+    t('H2 enganche: el confirm de Cargas pendientes usa esa cuenta antes que el CBU leído del comprobante (y lo que elige el agente manda)', /bankAccount: \(req\.body && req\.body\.bankAccount\) \|\| \(await _dniCbuReviewAccount\(c\)\) \|\| await _bankAccountForCbu\(c\.destCbu\) \}\);/.test(between(srv, "app.post('/api/admin/deposit-reviews/:id/confirm'", "app.post('/api/admin/deposit-reviews/:id/reject'")));
+    t('mutación (H2): mirar el CBU del comprobante → con alias cae en "main" (se nota)', await (async () => { const Y = base({ bankAcct: acct, src: mut(block, 'return await _bankAccountForCbu(cfg.cbu);', 'return await _bankAccountForCbu(c.destCbu);') }); return (await Y.X._dniCbuReviewAccount({ bankMatchStatus: 'special_cbu', destCbu: 'cuenta.especial' })) === 'main'; })());
+    Z = base({ bankAcct: acct }); const pOk = await Z.call('GET /api/admin/dni-cbu/config', { user: as('admin') }); Z = base({ noAcct: true }); const pNo = await Z.call('GET /api/admin/dni-cbu/config', { user: as('admin') });
+    t('H2 tarjeta: avisa si la cuenta especial NO está en "Cuentas del cierre" (y no avisa si está)', !pOk.body.warnings.some((w) => /Cuentas del cierre/.test(w)) && pNo.body.warnings.filter((w) => /NO está cargada como cuenta secundaria/.test(w)).length === 1);
+    const noteSp = []; Z = base(); await Z.X._dniCbuComprobanteNotes(D.normalizeConfig(cfgSaved()), { id: 'c1', userId: 'u-in', username: 'enrango', destCbu: CBU_SP }, '…' + CBU_SP.slice(-4));
+    t('H2 notas: UN solo camino para el cajero (confirmar en Cargas pendientes); ya no dice "cargá a mano eligiéndola"', Z.W.notes.length === 1 && /confirmalos ahí/.test(Z.W.notes[0][2]) && /"Cargas pendientes"/.test(Z.W.notes[0][2]) && !/cargá a mano|¿En qué cuenta entró la plata\?/.test(Z.W.notes[0][2]) && !/cargá a mano eligiéndola/.test(block) && !/cargá a mano eligiéndola/.test(read('public/adminprivado2026/admin.js')));
+    // H3: el diagnóstico del soporte no promete "se acredita sola" para un comprobante special_cbu
+    const dgSrc = between(srv, 'async function _supportReceiptDiagnose(', '\n// #1149: soporte adelantado');
+    const mkDg = (src, comp) => { const st = { matched: 0 }; const ch = (v) => ({ sort() { return this; }, limit() { return this; }, lean: async () => v });
+      const fn = new Function('Comprobante', 'hgcashMatchFromComprobante', 'logger', src + '\nreturn _supportReceiptDiagnose;')({ find: () => ch([comp]), findOne: () => ch(comp) }, async () => { st.matched++; }, { warn() {} }); return { fn, st }; }; // eslint-disable-line no-new-func
+    const pend = (o) => Object.assign({ id: 'c9', userId: 'u1', isComprobante: true, status: 'unique', autoCharged: false, reviewStatus: 'pending', amount: 3000, createdAt: new Date() }, o);
+    let G = mkDg(dgSrc, pend({ bankMatchStatus: 'special_cbu' })); const d1 = await G.fn('u1', true), d1b = await G.fn('u1', false);
+    t('H3: special_cbu ⇒ kind "review" (revisión manual), sin buscar en el banco y sin decir que se acredita sola', d1.kind === 'review' && d1b.kind === 'review' && d1.amount === 3000 && G.st.matched === 0 && /revisión manual/.test(d1.info) && !/todavía NO figura|se acredita sola\b/.test(d1.info) && /no se carga sola/.test(d1.info));
+    G = mkDg(dgSrc, pend({ bankMatchStatus: 'none' })); const d2 = await G.fn('u1', true);
+    t('H3: un comprobante común pendiente sigue como siempre (busca en el banco ⇒ "no_transfer")', d2.kind === 'no_transfer' && G.st.matched === 1);
+    G = mkDg(mut(dgSrc, "if (p.bankMatchStatus === 'special_cbu') return { kind: 'review'", "if (false) return { kind: 'review'"), pend({ bankMatchStatus: 'special_cbu' }));
+    t('mutación (H3): sin el caso special_cbu → "no_transfer" (se nota)', (await G.fn('u1', false)).kind === 'no_transfer');
+    // distintivo de la lista: se decora POR ROL
+    for (const rol of ['comunidad', 'publisher_admin', 'user', 'rolnuevo']) { const Y = base(); const l = Y.W.users.map((u) => ({ id: u.id, role: u.role })); await Y.X._dniCbuDecorateUsers({ user: as(rol) }, l); t('lista (' + rol + '): sin distintivo y sin leer usuarios', !JSON.stringify(l).includes('cbuSpecial') && Y.W.reads.user === 0); }
+    t('mutación (lista): decorar para todos en vez de por rol → se nota', await (async () => { const Y = base({ src: mut(block, '|| !req || !req.user || !dniCbu.canView(req.user.role)) return;', '|| !req || !req.user) return;') }); const l = Y.W.users.map((u) => ({ id: u.id, role: u.role })); await Y.X._dniCbuDecorateUsers({ user: as('comunidad') }, l); return JSON.stringify(l).includes('cbuSpecial'); })());
+  }
   t('mutación: roles por "quién no puede" (dejar pasar a todos los del panel) → se nota', await (async () => { const Z = base({ src: mut(block, 'if (!req.user || !can(req.user.role)) return res.status(403).json({ error: \'Sin permiso.\' });', '') }); return (await Z.call('GET /api/admin/dni-cbu/user/:userId', { user: as('comunidad'), params: { userId: 'u-in' } })).code === 200; })());
   r = await E.call('GET /api/admin/dni-cbu/user/:userId', { user: as('depositor'), params: { userId: 'u-in' } });
   t('ficha: el cajero ve el cartel, el motivo y el DNI; puede cambiar el modo pero no el DNI', r.body.card.special === true && r.body.card.why === 'dni' && r.body.card.dni === '45000000' && r.body.card.can.mode === true && r.body.card.can.admin === false && r.headers['Cache-Control'] === 'no-store');
@@ -772,6 +847,125 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     t('H1.2: los documentos propios del banco van con memoria (una sola pasada de 2 consultas)', Z.W.aggs === 2);
     Z = h1({ aggDown: true }); const oa = await Z.X._dniCbuOwnAuto();
     t('H1.2: si esa consulta falla no rompe nada (queda lo anterior y se anota)', Array.isArray(oa.docs) && oa.docs.length === 0 && Z.W.logs.some((l) => /documentos propios del banco/.test(l)));
+    // #242c — sin haber podido leer del banco qué documentos son NUESTROS, del comprobante NO se aprende (ante la duda, sin DNI)
+    {
+      const okComp = { id: 'cpC', userId: 'u-none', username: 'sindni', originHolder: 'ANA GOMEZ', originCbu: CLI, destHolder: 'Juan Carlos Perez', destCbu: CBU_ALL };
+      const okDocs = { originDoc: fmtCuit(mkCuit('27', 45333444)), destDoc: null };
+      const dniOf = (Y) => Y.W.users.find((x) => x.id === 'u-none').dni || null;
+      const runC = async (o) => { const Y = h1(o); const c2 = await Y.X._dniCbuActive(); const out = await Y.X._dniCbuLearnFromComprobante(c2, okComp, okDocs); return { Y, out, c2 }; };
+      let q = await runC({ aggDown: true });
+      t('#242c: lectura de los documentos propios del banco FALLIDA (base caída / tiempo agotado) ⇒ el comprobante NO enseña y contesta `own_unknown`', q.out && q.out.op === 'none' && q.out.skip === 'own_unknown' && dniOf(q.Y) === null && q.Y.W.writes.length === 0 && (await q.Y.X._dniCbuOwn(q.c2)).autoOk === false && q.Y.W.logs.some((l) => /todavía no se pudieron leer los documentos propios/.test(l)));
+      q = await runC({});
+      t('#242c: el MISMO comprobante con la lectura hecha (aunque el banco no tenga ningún movimiento: lista vacía) SÍ enseña', q.out && q.out.op === 'set' && dniOf(q.Y) === '45333444' && (await q.Y.X._dniCbuOwn(q.c2)).autoOk === true && (await q.Y.X._dniCbuOwn(q.c2)).autoDocs === 0);
+      t('mutación (#242c): `if (!own.autoOk)` → `if (false)` → se nota', await (async () => { const m = await runC({ aggDown: true, src: mut(block, 'if (!own.autoOk) { logger.info(`[dni-cbu] comprobante', 'if (false) { logger.info(`[dni-cbu] comprobante') }); return dniOf(m.Y) === '45333444' && (!m.out || m.out.skip !== 'own_unknown'); })());
+      t('mutación (#242c): `_dniCbuOwn` dice siempre `autoOk:true` → se nota', await (async () => { const m = await runC({ aggDown: true, src: mut(block, 'autoOk: auto.ok === true,', 'autoOk: true,') }); return dniOf(m.Y) === '45333444'; })());
+      t('mutación (#242c): una lectura fallida se anota como buena → se nota', await (async () => { const m = await runC({ aggDown: true, src: mut(block, '_dniCbuOwnAutoCache = Object.assign({}, prev, { at:', '_dniCbuOwnAutoCache = Object.assign({}, prev, { ok: true, at:') }); return dniOf(m.Y) === '45333444'; })());
+      // el fallo NO queda 15 minutos: se reintenta al minuto, y una lectura buena posterior destraba la fuente
+      const clock = { t: 1800000000000 };
+      const Y = h1({ aggDown: true, clock }); const c2 = await Y.X._dniCbuActive();
+      const r1 = await Y.X._dniCbuLearnFromComprobante(c2, okComp, okDocs); const a1 = Y.W.aggs;
+      clock.t += 30 * 1000; const r2 = await Y.X._dniCbuLearnFromComprobante(c2, okComp, okDocs); const a2 = Y.W.aggs;
+      Y.W.aggDown = false; clock.t += 31 * 1000; const r3 = await Y.X._dniCbuLearnFromComprobante(c2, okComp, okDocs); const a3 = Y.W.aggs;
+      t('#242c: tras un fallo no se reintenta antes del minuto (sigue `own_unknown`), al minuto se vuelve a leer y, si sale bien, el comprobante enseña', r1.skip === 'own_unknown' && r2.skip === 'own_unknown' && a2 === a1 && a3 > a2 && r3.op === 'set' && dniOf(Y) === '45333444');
+      // una lectura buena seguida de un fallo conserva lo leído (y sigue valiendo como leída)
+      const clock2 = { t: 1800000000000 };
+      const Y2 = h1({ clock: clock2, ownAgg: { Inbound: [[fmtCuit(OURP), 'X']], Outbound: [] } }); const c3 = await Y2.X._dniCbuActive();
+      await Y2.X._dniCbuOwnAuto(); Y2.W.aggDown = true; clock2.t += 16 * 60 * 1000; const o2 = await Y2.X._dniCbuOwn(c3);
+      t('#242c: si una lectura posterior falla, queda la lista anterior y la fuente no se bloquea', o2.autoOk === true && o2.autoDocs === 1 && o2.docs.has('45700800'));
+      const cardOf0 = async () => (await h1({ aggDown: true }).call('GET /api/admin/dni-cbu/config', { user: { role: 'admin', username: 'jefe' } })).body.warnings;
+      // ---- #242d (A): la fuente BANCO lleva la MISMA defensa
+      const Y3 = h1({ aggDown: true, movs: [mvIn()] }); const rb = await Y3.X._dniCbuLearnFromMovement('mv-1', 'u-none');
+      t('#242d-A: lectura de los documentos propios FALLIDA ⇒ la transferencia tampoco enseña (`own_unknown`), sin escribir nada', rb && rb.op === 'none' && rb.skip === 'own_unknown' && dniOf(Y3) === null && Y3.W.writes.length === 0 && Y3.W.logs.some((l) => /movimiento mv-1: documento NO tomado \(todavía no se pudieron leer/.test(l)));
+      const Y4 = h1({ movs: [mvIn()] }); const rb4 = await Y4.X._dniCbuLearnFromMovement('mv-1', 'u-none');
+      t('#242d-A: la MISMA transferencia con la lectura hecha sí enseña', rb4 && rb4.op === 'set' && dniOf(Y4) === '45111222');
+      const mutMov = (src0) => mut(src0, 'if (!own.autoOk) { logger.info(`[dni-cbu] movimiento', 'if (false) { logger.info(`[dni-cbu] movimiento');
+      t('mutación (#242d-A): `if (!own.autoOk)` → `if (false)` en la fuente banco → se nota', await (async () => { const Y = h1({ aggDown: true, movs: [mvIn()], src: mutMov(block) }); const x = await Y.X._dniCbuLearnFromMovement('mv-1', 'u-none'); return dniOf(Y) === '45111222' && x.op === 'set'; })());
+      // con `opts.own` (como lo llama la recorrida) también frena: la defensa mira el `own` que le pasan
+      const Y5 = h1({ aggDown: true, movs: [mvIn()] }); const c5 = await Y5.X._dniCbuActive(); const own5 = await Y5.X._dniCbuOwn(c5);
+      const rb5 = await Y5.X._dniCbuLearnFromMovement('mv-1', 'u-none', { cfg: c5, movement: mvIn(), own: own5, noLookup: true, quiet: true });
+      t('#242d-A: con `opts.own` (recorrida) y `autoOk:false` también frena', own5.autoOk === false && rb5.skip === 'own_unknown' && dniOf(Y5) === null);
+      // la recorrida: no recorre NADA ni avanza (no se pierde ninguna transferencia), y lo dice en claro
+      const Y6 = h1({ aggDown: true, movs: [mvIn({ movementId: 'b1' }), mvIn({ movementId: 'b2', fromCUIT: c27 })] });
+      const bf = await Y6.call('POST /api/admin/dni-cbu/backfill', { user: { role: 'admin', username: 'jefe' }, body: {} });
+      t('#242d-A: recorrida sin la lista de documentos NUESTROS ⇒ 503 `OWN_UNKNOWN` con texto claro, sin `next` (no avanza) y sin tomar ningún DNI', bf.code === 503 && bf.body.code === 'OWN_UNKNOWN' && /documentos NUESTROS/.test(bf.body.error) && /probá de nuevo en un minuto/.test(bf.body.error) && !('next' in bf.body) && !('summary' in bf.body) && dniOf(Y6) === null && Y6.W.writes.length === 0);
+      const bf2 = await Y6.call('POST /api/admin/dni-cbu/backfill', { user: { role: 'admin', username: 'jefe' }, body: {} });
+      t('#242d-A: la recorrida no queda trabada después de ese corte', bf2.code === 503);
+      const Y7 = h1({ movs: [mvIn({ movementId: 'b1' })] }); const bf7 = await Y7.call('POST /api/admin/dni-cbu/backfill', { user: { role: 'admin', username: 'jefe' }, body: {} });
+      t('#242d-A: con la lectura hecha la recorrida trabaja como siempre', bf7.code === 200 && bf7.body.summary.set === 1 && dniOf(Y7) === '45111222');
+      const noGate = mut(block, "if (!own.autoOk) return res.status(503).json({ code: 'OWN_UNKNOWN',", "if (false) return res.status(503).json({ code: 'OWN_UNKNOWN',");
+      t('mutación (#242d-A): la recorrida sin su corte ⇒ igual no aprende (frena la defensa del movimiento) y lo cuenta en `skipped`', await (async () => { const Y = h1({ aggDown: true, movs: [mvIn({ movementId: 'b1' })], src: noGate }); const x = await Y.call('POST /api/admin/dni-cbu/backfill', { user: { role: 'admin', username: 'jefe' }, body: {} }); return x.code === 200 && x.body.summary.skipped === 1 && x.body.summary.set === 0 && dniOf(Y) === null; })());
+      t('mutación (#242d-A): la recorrida sin NINGUNA de las dos defensas → se nota', await (async () => { const Y = h1({ aggDown: true, movs: [mvIn({ movementId: 'b1' })], src: mutMov(noGate) }); await Y.call('POST /api/admin/dni-cbu/backfill', { user: { role: 'admin', username: 'jefe' }, body: {} }); return dniOf(Y) === '45111222'; })());
+      t('#242d-A: el enganche de la carga automática sigue SIN await (la defensa no demora la carga)', /\n    _dniCbuLearnFromMovement\(movement\.movementId, user\.id\)\.catch\(\(\) => \{\}\);/.test(between(srv, 'async function _hgcashCreditToPlatform(', '\n}\n')) && !/await _dniCbuLearnFromMovement\(/.test(srv.replace(block, '')));
+
+      // B5: se mira ANTES de buscar la tanda
+      t('#242d-B5: la recorrida frenada ni siquiera busca la tanda de transferencias', (Y6.W.movFinds || 0) === 0 && Y7.W.movFinds === 1);
+      t('mutación (#242d-B5): sin el corte la tanda sí se busca → se nota', await (async () => { const Y = h1({ aggDown: true, movs: [mvIn({ movementId: 'b1' })], src: noGate }); await Y.call('POST /api/admin/dni-cbu/backfill', { user: { role: 'admin', username: 'jefe' }, body: {} }); return Y.W.movFinds === 1; })());
+      // B4b: UNA sola lectura de los documentos nuestros por tanda (el `own` viaja en `opts`)
+      const ownReads = async (n, src0) => { const mv = []; for (let k = 0; k < n; k++) mv.push(mvIn({ movementId: 'c' + k, createdAt: new Date(1700000000000 + k * 1000) })); const Y = h1(Object.assign({ movs: mv }, src0 ? { src: src0 } : {})); const x = await Y.call('POST /api/admin/dni-cbu/backfill', { user: { role: 'admin', username: 'jefe' }, body: {} }); return { n: Y.W.reads.cfg.filter((k) => k === 'hgcash').length, seen: x.body.summary.seen }; };
+      const or1 = await ownReads(1), or4 = await ownReads(4);
+      t('#242d-B4: la recorrida arma la lista de documentos NUESTROS una sola vez por tanda (1 transferencia o 4: las mismas lecturas)', or4.seen === 4 && or1.seen === 1 && or4.n === or1.n && or1.n >= 1);
+      t('mutación (#242d-B4): la recorrida sin pasar `own` (relee en cada transferencia) → se nota', await (async () => { const m4 = await ownReads(4, mut(block, '{ cfg, movement: m, comp: compBy.get(m.matchedComprobanteId) || null, own, noLookup: true, quiet: true }', '{ cfg, movement: m, comp: compBy.get(m.matchedComprobanteId) || null, noLookup: true, quiet: true }')); return m4.n > or1.n; })());
+
+      // ---- #242d (B3): fallo SOSTENIDO después de una lectura buena ⇒ la tarjeta lo dice (sin tocar `autoOk`)
+      {
+        const ck = { t: 1800000000000 }; const adminU = { user: { role: 'admin', username: 'jefe' } };
+        const mk = (src0) => h1(Object.assign({ clock: ck, ownAgg: { Inbound: [[fmtCuit(OURP), 'X']], Outbound: [] } }, src0 ? { src: src0 } : {}));
+        const stale = (b0) => b0.warnings.filter((w) => /que no se pueden releer/.test(w));
+        const run = async (src0) => { ck.t = 1800000000000; const Y = mk(src0); const out = {}; const card = async () => (await Y.call('GET /api/admin/dni-cbu/config', adminU)).body;
+          out.c0 = await card(); Y.W.aggDown = true; ck.t += 16 * 60 * 1000; out.c1 = await card(); const first = ck.t;
+          for (let k = 0; k < 50; k++) { ck.t += 61 * 1000; await Y.X._dniCbuOwnAuto(); } out.c2 = await card(); out.first = first;
+          ck.t = first + 3 * 3600 * 1000 + 5 * 60 * 1000; out.c3 = await card(); out.own3 = await Y.X._dniCbuOwn(await Y.X._dniCbuActive());
+          Y.W.aggDown = false; ck.t += 61 * 1000; out.c4 = await card(); out.Y = Y; return out; };
+        const o = await run();
+        t('#242d-B3: lectura buena ⇒ sin aviso y `failSince` vacío', stale(o.c0).length === 0 && o.c0.own.failSince === null && o.c0.own.autoOk === true);
+        t('#242d-B3: recién empezó a fallar ⇒ `failSince` anotado, todavía sin aviso, `autoOk` sigue true', stale(o.c1).length === 0 && o.c1.own.failSince === new Date(o.first).toISOString() && o.c1.own.autoOk === true);
+        t('#242d-B3: 50 reintentos fallidos (~51 min) ⇒ `failSince` sigue siendo el PRIMER fallo y todavía no avisa', stale(o.c2).length === 0 && o.c2.own.failSince === new Date(o.first).toISOString());
+        t('#242d-B3: más de 1 hora fallando ⇒ aviso "Hace 3 h…" y se sigue usando la última lista (`autoOk` true, documento conservado)', stale(o.c3).length === 1 && /^Hace 3 h que no se pueden releer/.test(stale(o.c3)[0]) && /última lista leída/.test(stale(o.c3)[0]) && o.c3.own.autoOk === true && o.own3.autoOk === true && o.own3.docs.has('45700800') && !o.c3.warnings.some((w) => /NO se toma ningún DNI solo/.test(w)));
+        t('#242d-B3: vuelve a leer bien ⇒ el aviso se va y `failSince` se limpia', stale(o.c4).length === 0 && o.c4.own.failSince === null);
+        t('#242d-B3: el log distingue "última lista" de "todavía no hay lista"', o.Y.W.logs.some((l) => /se sigue usando la última lista leída/.test(l)) && !o.Y.W.logs.some((l) => /todavía no hay ninguna lista/.test(l)) && Y3.W.logs.some((l) => /todavía no hay ninguna lista leída, no se toma ningún DNI solo/.test(l)) && !Y3.W.logs.some((l) => /última lista leída/.test(l)));
+        t('mutación (#242d-B3): sin el aviso → se nota', stale((await run(mut(block, 'if (cfg.enabled && own && own.autoOk === true && staleMs > DNI_CBU_OWN_STALE_MS) warnings.push(', 'if (false) warnings.push('))).c3).length === 0);
+        t('mutación (#242d-B3): `failSince` se pisa en cada reintento (nunca llega a la hora) → se nota', stale((await run(mut(block, 'failSince: prev.failSince || Date.now() });', 'failSince: Date.now() });'))).c3).length === 0);
+        t('mutación (#242d-B3): una lectura buena no limpia `failSince` → se nota', (await run(mut(block, "names: [...names], ok: true, failSince: 0 };", "names: [...names], ok: true, failSince: _dniCbuOwnAutoCache.failSince };"))).c4.own.failSince !== null);
+      }
+      t('#242d-B1: el aviso de la tarjeta distingue banco (recorrida) de comprobantes (no se recuperan solos)', (await cardOf0()).some((w) => /NO se toma ningún DNI solo/.test(w) && /Tomar DNI de transferencias anteriores/.test(w) && /comprobantes de este rato NO se recuperan solos/.test(w)));
+
+      // ---- #242d (B): la tarjeta lo avisa
+      const cardOf = async (o) => (await h1(o).call('GET /api/admin/dni-cbu/config', { user: { role: 'admin', username: 'jefe' } })).body;
+      let cd = await cardOf({ aggDown: true });
+      t('#242d-B: función activa + lectura fallida ⇒ la tarjeta avisa que no se está tomando ningún DNI solo', cd.own.autoOk === false && cd.warnings.some((w) => /NO se toma ningún DNI solo/.test(w)));
+      cd = await cardOf({});
+      t('#242d-B: con la lectura hecha (aunque vacía) ese aviso no aparece', cd.own.autoOk === true && !cd.warnings.some((w) => /NO se toma ningún DNI solo/.test(w)));
+      { const Y = h1({ aggDown: true }); Y.W.cfgs.dniCbu.enabled = false; const b0 = (await Y.call('GET /api/admin/dni-cbu/config', { user: { role: 'admin', username: 'jefe' } })).body;
+        t('#242d-B: con la tarjeta sin activar no se avisa nada', b0.warnings.length === 0); }
+      t('mutación (#242d-B): sin el aviso → se nota', await (async () => { const b0 = await cardOf({ aggDown: true, src: mut(block, 'if (cfg.enabled && own && own.autoOk === false) warnings.push(', 'if (false) warnings.push(') }); return !b0.warnings.some((w) => /NO se toma ningún DNI solo/.test(w)); })());
+
+      // ---- #242d (C): una sola lectura en curso, compartida
+      const unhandled = []; const onUnh = (e) => unhandled.push(e); process.on('unhandledRejection', onUnh);
+      const conc = async (src0, down) => {
+        let release; const gate = new Promise((res) => { release = res; });
+        const ck = { t: 1800000000000 };
+        const Y = h1(Object.assign({ aggWait: gate, clock: ck, aggDown: !!down, ownAgg: { Inbound: [[fmtCuit(OURP), 'X']], Outbound: [] } }, src0 ? { src: src0 } : {}));
+        const ps = [1, 2, 3, 4, 5].map(() => Y.X._dniCbuOwnAuto());
+        await new Promise((r2) => setImmediate(r2)); const during = Y.W.aggs;
+        release(); const rs = await Promise.all(ps.map((p2) => p2.then((v) => v, () => 'TIRÓ')));
+        return { Y, during, rs, ck };
+      };
+      let cc = await conc();
+      t('#242d-C: 5 pedidos a la vez ⇒ UNA lectura (2 consultas), y los 5 reciben el mismo resultado', cc.during === 2 && cc.Y.W.aggs === 2 && cc.rs.every((v) => v && v.ok === true && v.docs.length === 1));
+      await cc.Y.X._dniCbuOwnAuto();
+      t('#242d-C: después queda en memoria (no relee)', cc.Y.W.aggs === 2);
+      cc.ck.t += 16 * 60 * 1000; await cc.Y.X._dniCbuOwnAuto();
+      t('#242d-C: vencida la memoria se vuelve a leer (la promesa no quedó pegada)', cc.Y.W.aggs === 4);
+      cc = await conc(null, true);
+      t('#242d-C: si esa lectura FALLA, los 5 reciben `ok:false` sin que nadie tire', cc.during === 2 && cc.rs.every((v) => v && v !== 'TIRÓ' && v.ok === false));
+      cc.Y.W.aggWait = null; cc.Y.W.aggDown = false; cc.ck.t += 30 * 1000; await cc.Y.X._dniCbuOwnAuto(); const mid = cc.Y.W.aggs;
+      cc.ck.t += 31 * 1000; const okAfter = await cc.Y.X._dniCbuOwnAuto();
+      t('#242d-C: tras el fallo la promesa se suelta: no relee antes del minuto, al minuto relee y queda bien', mid === 2 && cc.Y.W.aggs === 4 && okAfter.ok === true);
+      await new Promise((r2) => setTimeout(r2, 20)); process.removeListener('unhandledRejection', onUnh);
+      t('#242d-C: ningún `unhandledRejection`', unhandled.length === 0);
+      t('mutación (#242d-C): sin compartir la lectura en curso → se nota', (await conc(mut(block, 'if (!_dniCbuOwnAutoBusy) _dniCbuOwnAutoBusy = _dniCbuOwnAutoRead().finally(() => { _dniCbuOwnAutoBusy = null; });\n  return _dniCbuOwnAutoBusy;', 'return _dniCbuOwnAutoRead();'))).during === 10);
+      t('mutación (#242d-C): sin soltar la promesa al terminar → se nota', await (async () => { const m = await conc(mut(block, '_dniCbuOwnAutoRead().finally(() => { _dniCbuOwnAutoBusy = null; });', '_dniCbuOwnAutoRead();')); m.ck.t += 16 * 60 * 1000; await m.Y.X._dniCbuOwnAuto(); return m.Y.W.aggs === 2; })());
+    }
     // comprobante entre terceros y con destino ilegible, por el camino del server
     for (const [nm, c] of [['entre terceros', { originCbu: CLI, destCbu: mkCbu('0110000', '3300000099999'), destHolder: 'UN TERCERO' }], ['destino ilegible', { originCbu: CLI, destCbu: null }], ['origen = nuestra cuenta especial', { originCbu: CBU_SP, destCbu: CBU_ALL }]]) {
       Z = h1(); cf = await Z.X._dniCbuActive();
@@ -868,7 +1062,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     process.env.NODE_ENV = 'production'; Z = base({ src: depSrc }); const quiet = await Z.X._dniCbuTaken().then((x) => Array.isArray(x.cbus), () => false); const logged = Z.W.logs.filter((l) => /FALTA una dependencia/.test(l)).length; await Z.X._dniCbuTaken();
     if (envBefore === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = envBefore;
     t('dependencias: si falta una función del resto de server.js, fuera de producción CORTA; en producción sigue pero lo grita en el log (una vez)', thrown === true && quiet === true && logged === 1 && Z.W.logs.filter((l) => /FALTA una dependencia/.test(l)).length === 1);
-    const DEPS = ['_cfgStrict', 'Comprobante', '_isPanelOwner', 'getConfig', 'setConfig', 'User', 'BankMovement', 'Config', 'logger', '_emitAdminOnlyChatNote', '_fpList', '_fpCuitOf', '_fpHolderOf', '_fpAccountCvus', '_hgAccounts', '_digits', '_fpAccountOfMovement', '_fpActiveAccount', '_fpEnvAccount', '_fpCtx', 'finpro', 'authMiddleware', 'adminMiddleware'];
+    const DEPS = ['_cfgStrict', 'Comprobante', '_isPanelOwner', '_bankAccountForCbu', 'getConfig', 'setConfig', 'User', 'BankMovement', 'Config', 'logger', '_emitAdminOnlyChatNote', '_fpList', '_fpCuitOf', '_fpHolderOf', '_fpAccountCvus', '_hgAccounts', '_digits', '_fpAccountOfMovement', '_fpActiveAccount', '_fpEnvAccount', '_fpCtx', 'finpro', 'authMiddleware', 'adminMiddleware'];
     const rest = srv.replace(block, '');
     t('dependencias: todo lo que el bloque usa de server.js existe en ESTE repo (lista de la guía de réplica)', DEPS.every((d) => new RegExp('(^|\\n)\\s*(async function|function|const|let|var) ' + d.replace(/\$/g, '\\$') + '\\b|\\b' + d + '\\b[^\\n]*= require\\(|\\{[^}\\n]*\\b' + d + '\\b[^}\\n]*\\} = require\\(|\\n  ' + d + ',?\\n').test(rest)));
   }
@@ -962,7 +1156,23 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
       t('IA (#1173b) ' + nombre + ': SIN pedir documentos el resultado es el de siempre (el camino apagado no usa la lectura nueva)', JSON.stringify(y) === JSON.stringify(await loadAi(mut(aiSrc, 'if (!parsed && wantDocs) parsed = firstJsonObject(raw);', ''), reply).AI.analyzeComprobante(img)) && !('payerDocs' in y));
     }
     const F = loadAi(aiSrc, () => '').AI._docsRequest.firstJsonObject;
-    t('IA (#1173b) lector: primer objeto balanceado; ignora llaves sueltas, listas y texto sin objeto', JSON.stringify(F('x {no json} {"a":{"b":"}"}} {"c":1}')) === '{"a":{"b":"}"}}' && F('[1,2]') === null && F('sin nada') === null && F('{"a": "sin cerrar') === null && F(null) === null && JSON.stringify(F('{"a":"\\\\"}{"b":2}')) === '{"a":"\\\\"}');
+    const okO = '{"es_comprobante":true,"monto":1,"titular_origen":"a } b { c \\" d"}';
+    t('IA (#1173c) lector: primer objeto de PRIMER NIVEL con `es_comprobante`; ignora llaves sueltas, objetos sin la clave, listas y texto sin objeto', JSON.stringify(F('x {no json} {"a":{"b":"}"}} ' + okO + ' {"es_comprobante":false}')) === okO && F('{"a":1} {"b":2}') === null && F('[1,2]') === null && F('sin nada') === null && F(null) === null && F('{"es_comprobante": "sin cerrar') === null);
+    t('IA (#1173c) lector: externo TRUNCADO ⇒ null (nunca el objeto anidado, aunque traiga la clave)', F('{"borrador": {"es_comprobante": true, "monto": 5}, "resto": "se cortó') === null && F('{"x": 1, "dentro": {"es_comprobante": true}') === null && F('{"envuelto": {"es_comprobante": true}}') === null);
+    t('IA (#1173c) lector: borrador sin la clave + corrección ⇒ la corrección; dos lecturas completas ⇒ la primera', JSON.stringify(F('{"borrador": "monto 5"}\n{"es_comprobante": true, "monto": 7}')) === '{"es_comprobante":true,"monto":7}' && F('{"es_comprobante": true, "monto": 1}{"es_comprobante": true, "monto": 2}').monto === 1);
+    const srcNoKey = mut(aiSrc, " && Object.prototype.hasOwnProperty.call(o, 'es_comprobante')) return o;", ') return o;');
+    t('mutación (#1173c): sin exigir `es_comprobante` → se nota (devuelve el borrador)', JSON.stringify(loadAi(srcNoKey, () => '').AI._docsRequest.firstJsonObject('{"borrador": "monto 5"}\n{"es_comprobante": true, "monto": 7}')) === '{"borrador":"monto 5"}');
+    // rawText por LISTA BLANCA con documentos pedidos
+    const S = loadAi(aiSrc, () => '').AI._docsRequest.safeRawText;
+    t('IA (#1173c) rawText: solo claves conocidas con valores escalares; lista / envuelto / anidado ⇒ null', S({ es_comprobante: true, monto: 5, titular_origen: 'A', documento_origen: '20-1', nota: 'dni 12345678', cualquiera: 1, banco: null }) === '{"es_comprobante":true,"monto":5,"titular_origen":"A","banco":null}' && S([{ es_comprobante: true }]) === null && S({ comprobante: { es_comprobante: true } }) === null && S({ es_comprobante: true, monto: 5, extra: ['20-12345678-6'] }) === null && S(null) === null && S('texto') === null && S({ es_comprobante: true, monto: NaN }) === '{"es_comprobante":true}');
+    const rawCase = async (src, reply) => (await loadAi(src, reply).AI.analyzeComprobante(img, { payerDoc: true }));
+    const extraReply = () => JSON.stringify(Object.assign({}, withDocs, { observacion: 'el DNI del ordenante es 12345678', documentos: null }));
+    const r1 = await rawCase(aiSrc, extraReply), r2 = await rawCase(aiSrc, () => JSON.stringify([withDocs])), r3 = await rawCase(aiSrc, () => JSON.stringify({ comprobante: withDocs })), r4 = await rawCase(aiSrc, () => JSON.stringify(Object.assign({}, withDocs, { detalle: { documento: fmtCuit(c20) } })));
+    t('IA (#1173c) rawText (pedido real): una clave que NO es de las de siempre (con un DNI adentro) no se guarda; lo demás sí', r1.ok && !/observacion|12345678|documento/.test(r1.rawText) && /"numero_operacion":"123456"/.test(r1.rawText) && r1.payerDocs.originDoc === fmtCuit(c20));
+    t('IA (#1173c) rawText (pedido real): lista, envuelto o con algo anidado ⇒ rawText null (nunca el crudo)', r2.rawText === null && r3.rawText === null && r4.rawText === null && r4.amount === 1000);
+    const srcRaw = mut(aiSrc, 'rawOut = safeRawText(parsed);', 'rawOut = JSON.stringify(parsed);');
+    t('mutación (#1173c): rawText sin lista blanca → se nota', /12345678/.test((await rawCase(srcRaw, extraReply)).rawText) && /12345678/.test(String((await rawCase(srcRaw, () => JSON.stringify({ comprobante: withDocs }))).rawText)));
+    t('IA (#1173c) rawText: SIN documentos pedidos queda el texto crudo de siempre', (await loadAi(aiSrc, extraReply).AI.analyzeComprobante(img)).rawText === extraReply());
     // ancla faltante ⇒ NO tira al arrancar: degrada (no pide documentos) y avisa UNA vez
     const noAnchor = mut(aiSrc, "const _DOCS_A2 = ' \"banco\": string|null, \"fecha\": string|null}';", "const _DOCS_A2 = ' \"banco\": OTRO TEXTO}';");
     const dg = loadAi(noAnchor, () => J(false)); const g1 = await dg.AI.analyzeComprobante(img, { payerDoc: true }), g2 = await dg.AI.analyzeComprobante(img, { payerDoc: true }), g3 = await dg.AI.analyzeComprobante(img);
@@ -1015,7 +1225,18 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     }
     t('panel (ejecutado): distintivo de la lista solo con `cbuSpecial` válido', /CBU ESPECIAL/.test(Pn.X.dniCbuBadgeHtml({ cbuSpecial: 'dni' })) && /Asignado a mano/.test(Pn.X.dniCbuBadgeHtml({ cbuSpecial: 'manual' })) && Pn.X.dniCbuBadgeHtml({ cbuSpecial: '<x>' }) === '' && Pn.X.dniCbuBadgeHtml({}) === '' && Pn.X.dniCbuBadgeHtml(null) === '' && Pn.X._dniFmt('9500000') === '9.500.000');
   }
-  t('panel: versión del SW del panel v331', /CACHE_VERSION = 'v331'/.test(read('public/admin-sw.js')));
+  {
+    // #242d: la recorrida que el server corta (503 OWN_UNKNOWN) muestra ESE texto y no un "Listo: 0 transferencias"
+    const escB = (x) => String(x || '');
+    const runBf = async (src0) => { let calls = 0; const toasts = []; const stEl = { textContent: '' }; const Xb = new Function('document', 'window', 'escapeHtml', 'authFetch', 'showToast', 'currentAdmin', 'activeConversationId', '_featuresCache', 'confirm', 'prompt', (src0 || admBlock) + '\nreturn { dniCbuBackfill };')({ addEventListener() {}, getElementById: (id) => (id === 'dniCbuState' ? stEl : null) }, {}, escB, async (u) => (/backfill/.test(u) ? (calls++, { ok: false, status: 503, json: async () => ({ code: 'OWN_UNKNOWN', error: 'Todavía no se pudieron leer del banco los documentos NUESTROS', more: true, next: 'n' + calls }) }) : { ok: false, json: async () => ({}) }), (m, k) => toasts.push([m, k]), { role: 'admin' }, 'u1', undefined, () => true, () => null); await Xb.dniCbuBackfill(); return { toasts, stEl, calls }; }; // eslint-disable-line no-new-func
+    const bfp = await runBf();
+    t('#242d panel: recorrida cortada por el server ⇒ se ve el motivo (aviso de error + estado) y NO un "Listo"', bfp.toasts.length === 1 && bfp.toasts[0][1] === 'error' && /documentos NUESTROS/.test(bfp.toasts[0][0]) && /La recorrida se cortó/.test(bfp.stEl.textContent) && !bfp.toasts.some((x) => /^Listo/.test(x[0])));
+    t('#242d-B4 panel: tras un error NO se sigue pidiendo aunque la respuesta traiga `more` / `next` (un solo pedido)', bfp.calls === 1);
+    t('mutación (#242d-B4 panel): sin el `break` tras el fallo sigue pidiendo → se nota', (await runBf(mut(admBlock, "failed = j.error || 'No se pudo recorrer'; break; }", "failed = j.error || 'No se pudo recorrer'; }"))).calls > 1);
+    const bfm = await runBf(mut(admBlock, "if (failed) { if (st)", "if (false) { if (st)"));
+    t('mutación (#242d panel): sin ese corte el "Listo" tapa el error → se nota', bfm.toasts.some((x) => /^Listo/.test(x[0])));
+  }
+  t('panel: versión del SW del panel v332', /CACHE_VERSION = 'v332'/.test(read('public/admin-sw.js')));
   t('PWA: no se tocó (sigue en v758 y no conoce el DNI ni el modo en NINGÚN archivo de la app)', /CACHE_VERSION = 'v758'/.test(read('public/firebase-messaging-sw.js')) && !/dniCbu|cbuMode|cbuSpecial|dni-cbu/.test(fs.readdirSync(path.join(root, 'public', 'js')).filter((x) => x.endsWith('.js')).map((x) => read('public/js/' + x)).join('\n') + read('public/index.html') + read('public/firebase-messaging-sw.js')));
   const dupS = (txt) => { const m = txt.match(/^(async )?function [A-Za-z0-9_$]+/gm) || []; const n = m.map((x) => x.split(' ').pop()); return n.filter((x, i) => n.indexOf(x) !== i); };
   t('sin funciones duplicadas en server.js ni en admin.js', dupS(srv).length === 0 && dupS(adm).length === 0);

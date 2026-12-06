@@ -15891,7 +15891,7 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
 
 ## Sesión 2026-12-06
 
-### 1173. 🪪 CBU por DNI — réplica del #242 / #242b de AUTOREEMBOLSOSjygactivo — APAGADO de fábrica — panel v331 — RAMA `dni-cbu`, SIN commit
+### 1173. 🪪 CBU por DNI — réplica del #242 / #242b de AUTOREEMBOLSOSjygactivo — APAGADO de fábrica — panel v331 (v332 con #1173c) — rama `dni-cbu`
 - **Origen:** pedido del owner en AUTOREEMBOLSOS (2026-12-06): identificar al cliente por su DNI (siempre el DNI, nunca CUIT/CUIL, y nunca el
   documento del que RECIBE ni el de una cuenta nuestra); a los que caen en un rango configurable, o a los que el equipo marca a mano, la app y el
   botón CBU les muestran un **CBU especial** (cuenta SIN carga automática: se acredita a mano y el cajero ve un cartel). Sin DNI ⇒ el CBU de
@@ -15917,8 +15917,8 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
   - **Auditoría del staff:** `dni` y `ownDocs` se suman a `_AUDIT_SECRET_RX` (el registro guarda el cuerpo de los pedidos; el DNI queda tapado).
   - **Comprobante al CBU especial:** nace `special_cbu` + `toApiBank:false` y va YA a "Cargas pendientes" (`_depositReviewEscalate`, el cliente
     recibe el aviso común de carga pendiente); `hgcashMatchFromComprobante` corta y `hgcashAutoCarga` no lo reclama.
-  - **Texto de cómo cargar a mano:** acá no hay "origen: otro banco"; dice elegir la cuenta en "¿En qué cuenta entró la plata?" (tiene que
-    estar como cuenta secundaria en Cierres → Cuentas del cierre).
+  - **Texto para el cajero:** acá no hay "origen: otro banco". Desde #1173c dice UN solo camino: confirmar el comprobante en "Cargas
+    pendientes" (la carga se anota sola en la cuenta especial, que tiene que estar en Cierres → Cuentas del cierre).
   - **IA de comprobantes:** acá el pedido es UN texto sin esquema de salida ⇒ `PROMPT_DOCS` se arma desde `PROMPT` con dos anclas (las dos
     viñetas antes de la instrucción final y la lista de claves con todas); si falta un ancla NO tira: no se piden documentos y avisa una vez.
     `cuit_origen` / `Comprobante.originCuit` (#999) ya existían: quedan como estaban y NO se usan como fuente de DNI.
@@ -15937,9 +15937,49 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
 - **Archivos:** `server.js`, `src/services/dniCbu.js` (nuevo), `src/services/comprobanteAiService.js`, `src/models/{User,BankMovement,Comprobante}.js`,
   `public/adminprivado2026/{admin.js,index.html}`, `public/admin-sw.js` (v331), `scripts/test-dni-cbu.js` y `scripts/_mini-mongo.js` (nuevos),
   docs. La PWA no se tocó (sigue v758). No se tocó `platform.js`, clientes de plataforma ni sorteos.
-- **Tests:** `node scripts/test-dni-cbu.js` (334 casos, con control por mutación). Todos los `scripts/test-*.js` OK salvo los 3 de siempre
+- **Tests (al cierre del #1173; el estado final está en #1173c):** `node scripts/test-dni-cbu.js` (334 casos, con control por mutación). Todos los `scripts/test-*.js` OK salvo los 3 de siempre
   (`test-server-boot` — carga OK, falla sin JWT_SECRET; con uno de prueba sale 0 —, `test-sorteos-front`, `test-sorteos-server`: fallan igual en
   `main`). e2e local con server real (mongod en memoria, hgcash / 1girox / IA falsos, todo en 127.0.0.1): 48 OK; con la llave apagada la salida
   es idéntica a `main` (incluido el pedido a la IA). **NO probado:** navegador real, Finpro de punta a punta, base / banco / IA reales.
 - **Para prender:** COMANDOS → 🪪 CBU por DNI (dueño del panel): cargar la cuenta especial como cuenta secundaria en Cierres → Cuentas del
   cierre, completar rango + CBU + titular + banco + documentos nuestros, tildar "Activar".
+
+### 1173c. 🪪 CBU por DNI — correcciones de la auditoría de la réplica + #242d del origen — panel v332
+- **H1 (ALTA) — problema PREVIO de `main`, encontrado por la auditoría:** `adminMiddleware` comparaba la URL recortada solo en `?` contra
+  `OWNER_ONLY_MUTATIONS` / `STAFF_DENY_MUTATIONS`. Con `#x` al final la regla (con `$`) no coincidía pero Express atiende la ruta igual: un admin
+  que NO es el dueño podía hacer `POST /api/admin/cbu#x` (cambiar el CBU de todos) y, con la tarjeta nueva, `POST /api/admin/dni-cbu/config#x`;
+  y el staff, las rutas vedadas. **Arreglo:** el recorte es `.split(/[?#]/)[0]` en los dos lugares del middleware (nada más se tocó ahí).
+  `%23` no cambia (no es un `#`: Express no atiende esa ruta, 404). Además `POST /api/admin/dni-cbu/config` chequea al dueño ADENTRO de la ruta
+  (`_isPanelOwner`), y modo / DNI a mano / recorrida repiten su rol adentro: no dependen solo de la lista por URL.
+- **H2 (MEDIA):** al confirmar en Cargas pendientes un comprobante `special_cbu` que mostraba el alias o el CBU recortado, la carga quedaba en
+  `bankAccount:'main'` (el cierre la sumaba como Principal). Ahora el confirm usa `_dniCbuReviewAccount(c)`: la cuenta del cierre del CBU de
+  `Config['dniCbu']` leído en el momento (si la config ya no tiene CBU o no se pudo leer ⇒ lo de siempre; lo que elija el agente sigue mandando).
+  Las dos notas al cajero se unificaron en UN camino (`_DNI_CBU_HAND` + cartel del chat): "confirmalo en Cargas pendientes". La tarjeta avisa
+  si la cuenta especial NO está cargada en Cierres → Cuentas del cierre (sin eso sigue cayendo en "Cuenta principal").
+- **H3:** `_supportReceiptDiagnose` no conocía `special_cbu` y le decía al cliente "en el banco todavía no figura… apenas entra se acredita
+  sola". Ahora `special_cbu` ⇒ `kind:'review'` (el texto de revisión manual de siempre), sin buscar en el banco.
+- **H4 (IA):** `firstJsonObject` exige `es_comprobante` en el objeto rescatado y solo mira objetos de PRIMER nivel (externo truncado ⇒ null,
+  nunca el anidado). Con documentos pedidos, `rawText` se arma por LISTA BLANCA (`safeRawText`: las claves del pedido de siempre con valores
+  escalares; lista / envuelto / anidado ⇒ null; nunca el crudo). Sin documentos pedidos, `rawText` es el de siempre.
+  (`cuit_origen` está en la lista porque ya se guardaba antes, #999.)
+- **Llave sin memoria al ESCRIBIR:** las rutas de modo, DNI a mano y recorrida leen la llave con `_dniCbuKeyOnFresh()` (estricta, sin memoria;
+  si la base no contesta ⇒ 503 y no se escribe). **Peor caso que queda al APAGAR, en OTRA instancia:** ~5 s (memoria de `getConfig`, que
+  es donde está `enabled`) se sigue mostrando el CBU especial y se puede aprender un DNI de una carga automática / comprobante; hasta 30 s
+  (memoria de la llave) la ficha del chat (solo lectura) sigue contestando y se sigue anotando la marca `fromCUITSource` de Finpro en los
+  movimientos nuevos (un campo que nadie lee con la función apagada). Nada de eso mueve plata.
+- **#1173c = #242d del origen (`ffd2128`):** sin haber podido leer del banco los documentos NUESTROS (`own.autoOk === false`) tampoco aprende la
+  fuente BANCO (`skip:'own_unknown'`, igual que el comprobante desde #242c); la recorrida en ese estado da 503 `OWN_UNKNOWN` ANTES de buscar la
+  tanda y no avanza; el panel muestra el motivo y no un "Listo: 0…" encima; la tarjeta avisa "NO se toma ningún DNI solo…" y, si la relectura
+  falla hace más de 1 h con lista vieja, "Hace N h que no se pueden releer…" (`failSince`; `autoOk` no cambia); `_dniCbuOwnAuto` hace UNA sola
+  lectura compartida (`_dniCbuOwnAutoRead`, todo dentro del `try`, agregación con `maxTimeMS: 8000`, conexión con `socketTimeoutMS` 45000 en
+  `config/database.js`). **Qué se recupera:** lo salteado del BANCO, con "🔎 Tomar DNI de transferencias anteriores"; lo de un COMPROBANTE de
+  ese rato NO se recupera solo (ese cliente sigue con el CBU de todos o se le carga a mano). **Límite:** `autoOk`, `failSince` y los avisos
+  son de LA INSTANCIA que atiende la tarjeta; arranca en `false` tras cada deploy hasta la primera lectura. Adaptación: acá no hay
+  `chargeSource` (sigue `_dniCbuAutoLinked`) y el enganche sin `await` está en `_hgcashCreditToPlatform`.
+- **Tests:** `node scripts/test-dni-cbu.js` 422 casos (suman: `#`, `%23` y mutación contra config de dni-cbu y `/api/admin/cbu`; dueño adentro;
+  llave sin memoria; H2 con CBU completo / alias / recortado; H3; lector y `rawText` con borrador + corrección, externo truncado, lista,
+  envuelto, anidado; distintivo por rol con mutación; todos los casos y mutaciones del #242d). Todos los `scripts/test-*.js` OK salvo los 3 de
+  siempre, que fallan IGUAL que en `main` (`test-server-boot` sin JWT_SECRET — con uno de prueba sale 0 —, `test-sorteos-front`,
+  `test-sorteos-server`). e2e local con server real (todo en 127.0.0.1): 54 OK, apagada idéntica a `main`; incluye `#x` con pedido crudo,
+  H2 con las tres formas del destino y la carga automática con la IA contestando dos objetos. **NO probado:** navegador real, Finpro de punta
+  a punta, dos instancias reales (la llave sin memoria solo en frío), base / banco / IA reales; el #242d no tiene caso e2e propio.

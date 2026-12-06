@@ -271,8 +271,14 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
   `_dniCbuKeyOn()` (memoria de 30 s): apagada no se leen usuarios ni se escribe nada. Los campos `dni*` / `cbuMode*` son `select:false`: no
   mandarlos a la app, a publicistas ni a un log en claro (`maskDni`); las notas del chat no llevan el DNI; `dni` / `ownDocs` siguen en
   `_AUDIT_SECRET_RX`. Guardar la config es del dueño (`OWNER_ONLY_MUTATIONS`). Con documentos pedidos a la IA, un comprobante que apagado se
-  leía nunca puede quedar en error (`PROMPT_DOCS` por anclas que degradan + `firstJsonObject`). No renombrar `// ===== #242 CBU POR DNI` /
+  leía nunca puede quedar en error (`PROMPT_DOCS` por anclas que degradan + `firstJsonObject`) y `rawText` sale por lista blanca (`safeRawText`).
+  Sin la lista automática de documentos NUESTROS (`own.autoOk === false`) ninguna fuente automática aprende (`own_unknown`, #242c/d): toda
+  fuente nueva lo mira. Una ruta nueva que ESCRIBA lee la llave con `_dniCbuKeyOnFresh()` (sin memoria) y chequea rol / dueño ADENTRO de la
+  ruta. Un comprobante `special_cbu` se confirma en Cargas pendientes y su cuenta del cierre sale de `_dniCbuReviewAccount` (#1173c). No renombrar `// ===== #242 CBU POR DNI` /
   `// ===== fin #242 CBU POR DNI =====`. Test: `node scripts/test-dni-cbu.js`.
+- **Listas por URL del `adminMiddleware` (#1173c):** `OWNER_ONLY_MUTATIONS` / `STAFF_DENY_MUTATIONS` comparan la URL recortada en `?` **y `#`**
+  (`.split(/[?#]/)[0]`; con solo `?`, `/api/admin/cbu#x` esquivaba la regla). No volver a recortar solo en `?`, y en una ruta sensible nueva
+  poner además el chequeo de rol / dueño ADENTRO de la ruta. Test: `node scripts/test-dni-cbu.js`.
 - **Landing ÚNICA para todas las páginas (#1172):** la landing de Vercel elige el servidor por el código de campaña (`GET /api/landing/campaign-exists`
   en cada uno; gana el primero de `BACKENDS` que la tenga activa). **Página nueva = agregarla a `BACKENDS` en `landing/index.html` (y volver a subir
   la landing) + env `SITE_URL` en su AWS + `siblingSites`** (panel 🔗 Otras páginas / env `SIBLING_SITES`, para que el alta de campaña no repita códigos).

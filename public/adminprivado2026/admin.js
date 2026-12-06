@@ -7320,7 +7320,7 @@ async function loadDniCbuState() {
 function dniCbuBadgeHtml(user) {
     if (!user || (user.cbuSpecial !== 'dni' && user.cbuSpecial !== 'manual')) return '';
     const t = user.cbuSpecial === 'manual' ? 'Asignado a mano' : 'Su DNI entra en el rango';
-    return ` <span title="${t}: este cliente ve el CBU ESPECIAL (cuenta sin carga automática). Sus transferencias se buscan en esa cuenta y se cargan a mano." style="display:inline-block;border-radius:6px;padding:1px 7px;font-size:10.5px;font-weight:700;letter-spacing:.3px;vertical-align:middle;white-space:nowrap;background:var(--p-amber-soft, rgba(255,140,0,.16));border:1px solid var(--p-amber-line, #ff8c00);color:var(--p-amber, #ffa733);">🏦 CBU ESPECIAL</span>`;
+    return ` <span title="${t}: este cliente ve el CBU ESPECIAL (cuenta sin carga automática). Sus transferencias se buscan en esa cuenta y sus comprobantes se confirman en Cargas pendientes." style="display:inline-block;border-radius:6px;padding:1px 7px;font-size:10.5px;font-weight:700;letter-spacing:.3px;vertical-align:middle;white-space:nowrap;background:var(--p-amber-soft, rgba(255,140,0,.16));border:1px solid var(--p-amber-line, #ff8c00);color:var(--p-amber, #ffa733);">🏦 CBU ESPECIAL</span>`;
 }
 window.dniCbuBadgeHtml = dniCbuBadgeHtml;
 
@@ -7330,7 +7330,7 @@ function _dniCbuBannerHtml(c) {
     const why = c.why === 'manual' ? 'asignado A MANO' : 'su DNI entra en el rango';
     const head = c.special
         ? `<div data-dc-toggle="1" style="padding:10px 14px;background:linear-gradient(90deg,#d2691e 0%,#8a3d00 100%);color:#fff;font-size:13px;border-bottom:1px solid #6e3000;cursor:pointer;user-select:none;">`
-          + `<strong>🏦 CBU ESPECIAL</strong> — ${why}. Este cliente transfiere a la cuenta especial${c.specialLast4 ? ' (…' + escapeHtml(c.specialLast4) + ')' : ''}: buscá la plata AHÍ y cargá a mano eligiéndola en &quot;¿En qué cuenta entró la plata?&quot; <span style="float:right">▸</span></div>`
+          + `<strong>🏦 CBU ESPECIAL</strong> — ${why}. Este cliente transfiere a la cuenta especial${c.specialLast4 ? ' (…' + escapeHtml(c.specialLast4) + ')' : ''}: buscá la plata AHÍ y confirmá su comprobante en &quot;Cargas pendientes&quot; (queda anotado en esa cuenta) <span style="float:right">▸</span></div>`
         : `<div data-dc-toggle="1" style="padding:5px 14px;background:var(--p-surface, rgba(255,255,255,.04));color:var(--p-muted, #9ab);font-size:11.5px;border-bottom:1px solid var(--p-border, rgba(255,255,255,.06));cursor:pointer;user-select:none;">`
           + `🏦 CBU de todos${c.mode === 'normal' ? ' (asignado a mano)' : ''} · DNI ${c.dni ? escapeHtml(_dniFmt(c.dni)) : 'todavía no identificado'} <span style="float:right">▸</span></div>`;
     const rows = [];
@@ -7492,16 +7492,17 @@ async function dniCbuBackfill() {
     if (btn) btn.disabled = true;
     const tot = { seen: 0, set: 0, upgrade: 0, replace: 0, other: 0, shared: 0, skipped: 0 };
     try {
-        let after = null;
+        let after = null, failed = null;
         for (let i = 0; i < 400; i++) {
             const r = await authFetch('/api/admin/dni-cbu/backfill', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(after ? { after } : {}) });
             const j = await r.json().catch(() => ({}));
-            if (!r.ok) { showToast(escapeHtml(j.error || 'No se pudo recorrer'), 'error'); break; }
+            if (!r.ok) { failed = j.error || 'No se pudo recorrer'; break; } // #242d: el error NO se tapa con el "Listo"
             Object.keys(tot).forEach((k) => { tot[k] += Number((j.summary || {})[k]) || 0; });
             if (st) st.textContent = 'Recorriendo… ' + tot.seen + ' transferencias vistas, ' + tot.set + ' DNI nuevos';
             if (!j.more || !j.next || j.next === after) break;
             after = j.next;
         }
+        if (failed) { if (st) st.textContent = 'La recorrida se cortó: ' + failed; showToast(escapeHtml(failed + (tot.seen ? ' (hasta ahí: ' + tot.seen + ' vistas, ' + tot.set + ' DNI nuevos)' : '')), 'error'); loadDniCbuCard(); return; }
         showToast('Listo: ' + tot.seen + ' transferencias vistas · ' + tot.set + ' DNI nuevos · ' + (tot.upgrade + tot.replace) + ' actualizados · ' + tot.other + ' distintos · ' + tot.shared + ' no asignados (repetidos) · ' + tot.skipped + ' sin dato', 'success');
         loadDniCbuCard();
     } catch (_) { showToast('Error de conexión', 'error'); }

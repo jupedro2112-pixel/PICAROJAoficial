@@ -128,28 +128,48 @@ function parseJsonLoose(text) {
   return null;
 }
 
-// #1173b (réplica #242): PRIMER objeto JSON balanceado de un texto (respeta strings y escapes). Se usa SOLO cuando se pidieron
-// documentos y `parseJsonLoose` no pudo (la IA contestó dos objetos, o el objeto y una frase): pedir documentos nunca puede
-// dejar en error un comprobante que sin pedirlos se leía. El camino de siempre (sin documentos) no pasa por acá.
+// #1173b/c (réplica #242): SOLO con documentos pedidos y cuando la lectura de siempre (`parseJsonLoose`) devolvió null (la IA
+// contestó dos objetos, o el objeto y una frase): el PRIMER objeto JSON balanceado DE PRIMER NIVEL (respeta strings y escapes)
+// que traiga la clave principal de la lectura (`es_comprobante`). Pedir documentos nunca puede dejar en error un comprobante
+// que sin pedirlos se leía. Nunca devuelve un objeto ANIDADO dentro de otro: si el externo quedó truncado (no cierra) ⇒ null.
+// El camino de siempre (sin documentos) no pasa por acá.
 function firstJsonObject(text) {
   if (!text || typeof text !== 'string') return null;
-  for (let i = text.indexOf('{'); i !== -1; i = text.indexOf('{', i + 1)) {
-    let depth = 0, inStr = false, esc = false;
-    for (let j = i; j < text.length; j++) {
-      const ch = text[j];
-      if (inStr) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') inStr = false; continue; }
-      if (ch === '"') { inStr = true; continue; }
-      if (ch === '{') depth++;
-      else if (ch === '}') {
-        depth--;
-        if (depth === 0) {
-          try { const o = JSON.parse(text.slice(i, j + 1)); if (o && typeof o === 'object' && !Array.isArray(o)) return o; } catch (_) { /* probar el siguiente '{' */ }
-          break;
-        }
-      }
+  let start = -1, depth = 0, inStr = false, esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (start === -1) { if (ch === '{') { start = i; depth = 1; inStr = false; esc = false; } continue; }
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) {
+      let o = null;
+      try { o = JSON.parse(text.slice(start, i + 1)); } catch (_) { o = null; }
+      start = -1;
+      if (o && typeof o === 'object' && !Array.isArray(o) && Object.prototype.hasOwnProperty.call(o, 'es_comprobante')) return o; // la clave principal es obligatoria
     }
   }
   return null;
+}
+// #1173c: lo que se guarda como `rawText` cuando se pidieron documentos: SOLO las claves de siempre (lista blanca, las del
+// pedido `PROMPT`) con valores escalares. Si lo parseado es una lista, viene envuelto o trae algo anidado (`[{…}]`,
+// `{"comprobante":{…}}`) no se guarda nada (null): ahí adentro podría venir un documento. Nunca el texto crudo.
+const RAW_KEYS = ['es_comprobante', 'confianza', 'numero_operacion', 'coelsa_id', 'monto', 'monto_texto', 'monto_pesos', 'monto_centavos', 'titular_origen', 'cbu_origen', 'cuenta_origen', 'cuit_origen', 'titular_destino', 'cbu_destino', 'banco', 'fecha'];
+function safeRawText(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  for (const k of Object.keys(parsed)) { const v = parsed[k]; if (v !== null && typeof v === 'object') return null; }
+  const out = {};
+  for (const k of RAW_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(parsed, k)) continue;
+    const v = parsed[k];
+    if (v === null || typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) out[k] = v;
+  }
+  return JSON.stringify(out);
 }
 let _docsDegradedWarned = false;
 
@@ -206,8 +226,7 @@ async function analyzeComprobante(content, opts = {}) { // opts.model: otro mode
     if (wantDocs) {
       const _doc = (v) => ((typeof v === 'string' || (typeof v === 'number' && Number.isSafeInteger(v))) ? (String(v).trim() || null) : null); // texto o número entero; una lista, un objeto o un booleano no es un dato confiable
       docs = { originDoc: _doc(parsed.documento_origen), destDoc: _doc(parsed.documento_destino) };
-      const clean = Object.assign({}, parsed); delete clean.documento_origen; delete clean.documento_destino;
-      rawOut = JSON.stringify(clean);
+      rawOut = safeRawText(parsed); // #1173c: lista blanca de claves conocidas con valores escalares, o null (nunca el texto crudo ni lo demás del rescate)
     }
 
     const amountNum0 = (parsed.monto === null || parsed.monto === undefined)
@@ -301,4 +320,4 @@ function receiptDateNear(paymentDate, when) {
   return Math.abs(Date.UTC(+m[3], +m[2] - 1, +m[1], 15) - t) <= 36 * 3600 * 1000; // 15 UTC = mediodía argentino
 }
 
-module.exports = { _docsRequest: { PROMPT_DOCS, PROMPT, firstJsonObject }, isEnabled, analyzeComprobante, getModel, parseArAmount, resolveAmount, resolveCoelsa, parseOriginAccount, originAccountMatchesCbu, receiptDateNear };
+module.exports = { _docsRequest: { PROMPT_DOCS, PROMPT, firstJsonObject, safeRawText, RAW_KEYS }, isEnabled, analyzeComprobante, getModel, parseArAmount, resolveAmount, resolveCoelsa, parseOriginAccount, originAccountMatchesCbu, receiptDateNear };
