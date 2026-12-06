@@ -69,7 +69,7 @@ const comprobanteSchema = new mongoose.Schema({
   bankMatchStatus: {
     type: String,
     // awaiting_platform / redirected: multi-plataforma (2026-10-16) — espejo del BankMovement matcheado.
-    enum: ['none', 'pending', 'claiming', 'shadow_matched', 'auto_charged', 'manual_charged', 'matched', 'duplicate', 'needs_review', 'awaiting_platform', 'redirected'],
+    enum: ['none', 'pending', 'claiming', 'shadow_matched', 'auto_charged', 'manual_charged', 'matched', 'duplicate', 'needs_review', 'awaiting_platform', 'redirected', 'special_cbu'], // #1173 (réplica #242) special_cbu: va al CBU ESPECIAL (cuenta sin carga automática) → fuera de todo match con el banco
     default: 'none',
     index: true
   },

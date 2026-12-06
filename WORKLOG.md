@@ -15888,3 +15888,58 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
   B5 la regla del dueño; B7; B8). `node --check`, sin funciones duplicadas, y todos los `scripts/test-*.js` OK salvo los 3 de siempre
   (`test-server-boot` — carga OK, falla sin JWT_SECRET —, `test-sorteos-front`, `test-sorteos-server`). **NO probado en un navegador real ni contra
   los servidores reales.**
+
+## Sesión 2026-12-06
+
+### 1173. 🪪 CBU por DNI — réplica del #242 / #242b de AUTOREEMBOLSOSjygactivo — APAGADO de fábrica — panel v331 — RAMA `dni-cbu`, SIN commit
+- **Origen:** pedido del owner en AUTOREEMBOLSOS (2026-12-06): identificar al cliente por su DNI (siempre el DNI, nunca CUIT/CUIL, y nunca el
+  documento del que RECIBE ni el de una cuenta nuestra); a los que caen en un rango configurable, o a los que el equipo marca a mano, la app y el
+  botón CBU les muestran un **CBU especial** (cuenta SIN carga automática: se acredita a mano y el cajero ve un cartel). Sin DNI ⇒ el CBU de
+  siempre. El comprobante es fuente válida. Se replica con las correcciones de su auditoría (#242b).
+- **Igual que en el origen:** `src/services/dniCbu.js` (reglas puras, copiado tal cual salvo los roles), nombres de funciones / campos / config /
+  rutas / textos, el bloque de `server.js` entre `// ===== #242 CBU POR DNI` y `// ===== fin #242 CBU POR DNI =====`, `_cbuForUser(userId)` como
+  único punto que decide el CBU del cliente, los 16 campos `select:false` sin default en `User`, `BankMovement.fromCUITSource`, el estado
+  `special_cbu` de `Comprobante.bankMatchStatus`, el bloque del panel y `scripts/test-dni-cbu.js` (+ `scripts/_mini-mongo.js`).
+- **Lo que CAMBIA en este repo (y por qué):**
+  - **Llave:** acá no existe `src/services/featureFlags.js` ⇒ la única llave es `Config['dniCbu'].enabled` (el tilde "Activar" de la tarjeta;
+    sin nada guardado = apagado). `_dniCbuKeyOn()` la lee ESTRICTA (`_cfgStrict`) con memoria de 30 s por instancia: apagada, el costo es UNA
+    lectura de Config cada 30 s por instancia (no se leen usuarios, no se escribe nada, el pedido a la IA es byte a byte el de siempre). Por eso
+    las dos rutas de config NO llevan el corte `FEATURE_OFF` (si no, no se podría prender) y hay una ruta nueva `GET /api/admin/dni-cbu/state`
+    (`{success,on}`) que el panel consulta UNA vez al entrar (reemplaza a `_featuresCache`).
+  - **No hay `BankMovement.chargeSource`** ⇒ el vínculo "carga automática" se verifica contra el comprobante: `_dniCbuAutoLinked(m, c)`
+    (movimiento `auto_charged` ↔ comprobante vinculado en las dos direcciones, del mismo usuario, `bankMatchStatus:'auto_charged'`,
+    `autoCharged`, `reviewResolution:'auto'`, sin `trustedFallback` ni `advance`). El server pone un `chargeSource` sintético antes de llamar a
+    `dniCbu.docFromMovement` (que queda sin tocar); uno que viniera escrito en la base no se cree. Único enganche del banco:
+    `_hgcashCreditToPlatform`, justo después de marcar el comprobante, sin `await` y con `.catch`.
+  - **Roles:** se suma `cajero` (regla del repo: donde entran cargas / retiros entra cajero): ve el cartel y cambia el modo. Guardar la config es
+    SOLO del dueño del panel (`OWNER_ONLY_MUTATIONS`: decide a qué cuenta transfieren los clientes, igual que `/api/admin/cbu`); config, recorrida
+    y DNI a mano van además en `STAFF_DENY_MUTATIONS`. La tarjeta devuelve `canEdit`.
+  - **Auditoría del staff:** `dni` y `ownDocs` se suman a `_AUDIT_SECRET_RX` (el registro guarda el cuerpo de los pedidos; el DNI queda tapado).
+  - **Comprobante al CBU especial:** nace `special_cbu` + `toApiBank:false` y va YA a "Cargas pendientes" (`_depositReviewEscalate`, el cliente
+    recibe el aviso común de carga pendiente); `hgcashMatchFromComprobante` corta y `hgcashAutoCarga` no lo reclama.
+  - **Texto de cómo cargar a mano:** acá no hay "origen: otro banco"; dice elegir la cuenta en "¿En qué cuenta entró la plata?" (tiene que
+    estar como cuenta secundaria en Cierres → Cuentas del cierre).
+  - **IA de comprobantes:** acá el pedido es UN texto sin esquema de salida ⇒ `PROMPT_DOCS` se arma desde `PROMPT` con dos anclas (las dos
+    viñetas antes de la instrucción final y la lista de claves con todas); si falta un ancla NO tira: no se piden documentos y avisa una vez.
+    `cuit_origen` / `Comprobante.originCuit` (#999) ya existían: quedan como estaban y NO se usan como fuente de DNI.
+  - **No existe** `_systemFactsForAi` / `_factsCache` (el bot de soporte no escribe el CBU) ⇒ ese enganche no se replica.
+- **1173b (aviso de la auditoría de otra réplica):** con documentos pedidos, si la IA contesta dos objetos o el objeto y una frase, el parseo de
+  siempre devolvía null ⇒ comprobante en error y la transferencia no se cargaba sola (medido acá en el e2e antes del arreglo). Ahora, SOLO con
+  documentos pedidos, se lee el primer objeto JSON balanceado (`firstJsonObject`, respeta strings y escapes); el camino apagado no cambia.
+- **Salidas del CBU hacia el cliente (todas por `_cbuForUser`):** `GET /api/config/cbu`, `POST /api/cbu/request`, `POST /api/admin/send-cbu`
+  (botón CBU del panel; `special:true` solo a quien ve el cartel) y `POST /api/messages/welcome` (`{cbu}` de `/sys_welcome` y
+  `/sys_como_funciona`). Los otros `getConfig('cbu')` son del panel / banco (config, `/api/admin/cbu`, arranque, cuentas hgcash, bancos).
+- **Fuentes de DNI enganchadas:** carga automática por banco (hgcash / Finpro con marca `coelsa:` o consulta a Coelsa), comprobante leído
+  (solo si la transferencia es HACIA nosotros y la lista de documentos propios se pudo leer), carga a mano del admin general, recorrida.
+  **NO enganchadas (ante la duda, sin DNI):** cliente de confianza acreditado sin leer el comprobante (`trustedFallback`), carga adelantada
+  (`advance`), todo lo cargado / confirmado / vinculado a mano, salientes, la re-lectura de comprobantes (`_receiptAiRecheckTick`) y el bot de
+  comprobantes (`rcptbot`). Las "Cuentas del cierre" secundarias NO se suman solas a los documentos / CBU propios (se cargan en la tarjeta).
+- **Archivos:** `server.js`, `src/services/dniCbu.js` (nuevo), `src/services/comprobanteAiService.js`, `src/models/{User,BankMovement,Comprobante}.js`,
+  `public/adminprivado2026/{admin.js,index.html}`, `public/admin-sw.js` (v331), `scripts/test-dni-cbu.js` y `scripts/_mini-mongo.js` (nuevos),
+  docs. La PWA no se tocó (sigue v758). No se tocó `platform.js`, clientes de plataforma ni sorteos.
+- **Tests:** `node scripts/test-dni-cbu.js` (334 casos, con control por mutación). Todos los `scripts/test-*.js` OK salvo los 3 de siempre
+  (`test-server-boot` — carga OK, falla sin JWT_SECRET; con uno de prueba sale 0 —, `test-sorteos-front`, `test-sorteos-server`: fallan igual en
+  `main`). e2e local con server real (mongod en memoria, hgcash / 1girox / IA falsos, todo en 127.0.0.1): 48 OK; con la llave apagada la salida
+  es idéntica a `main` (incluido el pedido a la IA). **NO probado:** navegador real, Finpro de punta a punta, base / banco / IA reales.
+- **Para prender:** COMANDOS → 🪪 CBU por DNI (dueño del panel): cargar la cuenta especial como cuenta secundaria en Cierres → Cuentas del
+  cierre, completar rango + CBU + titular + banco + documentos nuestros, tildar "Activar".

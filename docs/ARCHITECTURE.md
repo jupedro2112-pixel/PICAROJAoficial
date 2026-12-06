@@ -2467,3 +2467,49 @@ perfil (un token puede ver varias en `GET /accounts`).
   `no-store` y límite 300/min por IP; `_siblingOwnHosts` = `SITE_URL` + Host real (nunca el fallback de `getPublicBaseUrl`); pedidos a las otras con
   `maxRedirects: 0`, sin TLDs internos; `POST /api/admin/sibling-sites` sólo el dueño (`OWNER_ONLY_MUTATIONS`). `INGRESO` existe en todas las páginas.
 - Test: `node scripts/test-landing-multisite.js`.
+
+## 🪪 CBU por DNI (#1173, 2026-12-06 — réplica #242 / #242b de AUTOREEMBOLSOSjygactivo; APAGADO de fábrica)
+
+**Qué hace.** A los clientes cuyo DNI cae en un rango (`Config['dniCbu']`: `desde`–`hasta`, los dos incluidos) o a los que el equipo marca a mano
+(`User.cbuMode:'special'`), la app y el botón CBU les muestran un **CBU especial** en vez del de todos. Esa cuenta NO tiene carga automática: lo
+que entra ahí se acredita a mano. Sin DNI, DNI fuera de rango o `cbuMode:'normal'` ⇒ el CBU de siempre.
+
+**Piezas.**
+- `src/services/dniCbu.js` — reglas puras (sin base): `dniFromIdDoc` (SIEMPRE el DNI, nunca CUIT/CUIL), `decide`, `planApply` (jerarquía manual >
+  banco > comprobante, sin pisar; "otro documento" aparte), `docFromMovement`, `docFromComprobante`, `destIsSpecial`, `parseConfig` /
+  `normalizeConfig`, roles por lista de permitidos (`ROLES_VIEW` admin / depositor / withdrawer / cajero; `ROLES_MODE` admin / depositor / cajero;
+  admin general para todo lo demás).
+- `server.js`, bloque `// ===== #242 CBU POR DNI` … `// ===== fin #242 CBU POR DNI =====` (los tests lo recortan por esos comentarios).
+- `User`: 16 campos `select:false` SIN default (`dni*`, `cbuMode*`). `BankMovement.fromCUITSource` (marca `coelsa:<cuit>` de Finpro).
+  `Comprobante.bankMatchStatus:'special_cbu'`.
+
+**Llave (distinto del origen: acá no hay `featureFlags`).** `Config['dniCbu'].enabled`. `_dniCbuKeyOn()` = lectura estricta con memoria de 30 s por
+instancia (si la base no contesta conserva lo último; sin lectura previa = apagado). `_dniCbuActive()` = llave + config completa. Rutas:
+`GET /api/admin/dni-cbu/state` (roles que ven; solo `on`), `GET|POST /api/admin/dni-cbu/config` (admin general; POST solo el dueño — sin corte
+FEATURE_OFF porque la tarjeta ES la llave), y con corte FEATURE_OFF: `GET …/user/:userId`, `POST …/user/:userId/mode`, `POST …/user/:userId/dni`,
+`POST …/backfill`.
+
+**Qué CBU ve el cliente.** Un solo punto: `_cbuForUser(userId)` → `{ cbu, special, why }`. Lo usan `GET /api/config/cbu`, `POST /api/cbu/request`,
+`POST /api/admin/send-cbu` y `POST /api/messages/welcome`. Cualquier falla ⇒ el CBU de todos. La respuesta al cliente no lleva marca ni DNI.
+
+**De dónde sale el DNI.**
+1. **Banco** — `_hgcashCreditToPlatform` (carga automática) llama a `_dniCbuLearnFromMovement` sin `await`. Vale solo si `_dniCbuAutoLinked`:
+   movimiento `auto_charged` ↔ comprobante LEÍDO de ese cliente vinculado en las dos direcciones, `reviewResolution:'auto'`, sin
+   `trustedFallback` ni `advance` (acá no existe `chargeSource`; el server lo pone sintético). hgcash: `fromCUIT` del aviso. Finpro: solo con
+   la marca `fromCUITSource` (documento consultado a Coelsa) o consultando a Coelsa el CVU de origen.
+2. **Comprobante** — con la función activa a la IA se le piden `documento_origen` / `documento_destino` (`PROMPT_DOCS`). Se aprende solo si la
+   transferencia es HACIA una cuenta nuestra, el ordenante no somos nosotros y la lista de documentos propios se pudo leer. Los documentos no
+   quedan en `rawText`. Si la IA contesta más de un objeto, con documentos pedidos se lee el primero (`firstJsonObject`, #1173b).
+3. **A mano** — admin general, desde el cartel del chat. Recorrida de transferencias anteriores: mismo criterio que (1).
+Nunca enseñan: salientes, lo vinculado / cargado / confirmado a mano, cliente de confianza sin leer, carga adelantada, re-lectura de comprobantes.
+
+**Comprobante al CBU especial.** Nace `special_cbu` + `toApiBank:false`, no se busca en el banco con API y pasa directo a "Cargas pendientes"
+con nota al cajero (`_DNI_CBU_HAND`: cargar a mano eligiendo la cuenta en "¿En qué cuenta entró la plata?").
+
+**Privacidad.** DNI nunca a la app, a publicistas, a webhooks salientes, a logs en claro (`maskDni`) ni a notas del chat. `StaffAudit` tapa
+`dni` / `ownDocs` (`_AUDIT_SECRET_RX`). `comunidad` y publicistas no ven cartel, distintivo ni rutas.
+
+**Panel.** Tarjeta 🪪 en COMANDOS (`dniCbuForm`, solo admin general, guarda el dueño), cartel `chatDniCbuBanner` en el chat y distintivo en
+Usuarios (`cbuSpecial`, lo agrega `_dniCbuDecorateUsers` solo con la función activa). Botones por `data-dc-*`, nada del cliente en un `onclick`.
+
+**Test:** `node scripts/test-dni-cbu.js`.

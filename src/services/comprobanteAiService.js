@@ -96,6 +96,23 @@ const PROMPT = [
   ' "banco": string|null, "fecha": string|null}'
 ].join('\n');
 
+// #1173 CBU por DNI (réplica #242 de AUTOREEMBOLSOS): SOLO cuando el llamador lo pide (`opts.payerDoc`, función prendida) se suman
+// dos campos al pedido: el documento del que ENVÍA y el del que RECIBE, por separado. Sin `opts.payerDoc` el pedido es byte a
+// byte el de siempre (`PROMPT`). Se arma a partir de `PROMPT` con dos anclas; si alguna no estuviera, `PROMPT_DOCS` queda null
+// y el pedido con documentos NO se hace (se usa el de siempre: sin DNI por comprobante, nada se rompe).
+const _DOCS_FIELDS = [
+  '- documento_origen: CUIT, CUIL o DNI de quien ENVÍA el dinero (ordenante / pagador), tal cual está impreso. SOLO si figura',
+  '  en el bloque del que envía o con un rótulo que deje claro que es suyo. Si no figura, si hay un solo documento y no queda',
+  '  claro de quién es, o si dudás, null.',
+  '- documento_destino: CUIT, CUIL o DNI de quien RECIBE el dinero (destinatario / beneficiario), con la misma regla; null si',
+  '  no figura. Nunca repitas el mismo documento en los dos campos y nunca pongas el CUIT del banco o de la billetera.'
+].join('\n');
+const _DOCS_A1 = '- fecha: fecha y hora que figura en el comprobante, tal cual (string).\n';
+const _DOCS_A2 = ' "banco": string|null, "fecha": string|null}';
+const PROMPT_DOCS = (PROMPT.split(_DOCS_A1).length === 2 && PROMPT.endsWith(_DOCS_A2))
+  ? PROMPT.split(_DOCS_A1).join(_DOCS_A1 + _DOCS_FIELDS + '\n').slice(0, -_DOCS_A2.length) + ' "banco": string|null, "fecha": string|null, "documento_origen": string|null, "documento_destino": string|null}'
+  : null;
+
 // Extrae el primer objeto JSON de un texto (tolera fences ```json ... ``` o texto suelto).
 function parseJsonLoose(text) {
   if (!text || typeof text !== 'string') return null;
@@ -111,6 +128,31 @@ function parseJsonLoose(text) {
   return null;
 }
 
+// #1173b (réplica #242): PRIMER objeto JSON balanceado de un texto (respeta strings y escapes). Se usa SOLO cuando se pidieron
+// documentos y `parseJsonLoose` no pudo (la IA contestó dos objetos, o el objeto y una frase): pedir documentos nunca puede
+// dejar en error un comprobante que sin pedirlos se leía. El camino de siempre (sin documentos) no pasa por acá.
+function firstJsonObject(text) {
+  if (!text || typeof text !== 'string') return null;
+  for (let i = text.indexOf('{'); i !== -1; i = text.indexOf('{', i + 1)) {
+    let depth = 0, inStr = false, esc = false;
+    for (let j = i; j < text.length; j++) {
+      const ch = text[j];
+      if (inStr) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') inStr = false; continue; }
+      if (ch === '"') { inStr = true; continue; }
+      if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          try { const o = JSON.parse(text.slice(i, j + 1)); if (o && typeof o === 'object' && !Array.isArray(o)) return o; } catch (_) { /* probar el siguiente '{' */ }
+          break;
+        }
+      }
+    }
+  }
+  return null;
+}
+let _docsDegradedWarned = false;
+
 /**
  * Analiza el content de un mensaje de imagen.
  * @returns {Promise<object>} { ok, isComprobante, confidence, operationNumber,
@@ -118,6 +160,8 @@ function parseJsonLoose(text) {
  *   { ok:false, error } si no se pudo analizar.
  */
 async function analyzeComprobante(content, opts = {}) { // opts.model: otro modelo (el bot de comprobantes usa uno más preciso)
+  const wantDocs = !!(opts && opts.payerDoc === true && PROMPT_DOCS); // #1173 (réplica #242)
+  if (opts && opts.payerDoc === true && !PROMPT_DOCS && !_docsDegradedWarned) { _docsDegradedWarned = true; logger.warn('[comprobante-ai] CBU por DNI: no se encontraron las anclas del pedido; NO se piden documentos (los comprobantes se leen como siempre, sin DNI por comprobante)'); }
   const apiKey = getApiKey();
   if (!apiKey) return { ok: false, error: 'ANTHROPIC_API_KEY no configurada' };
 
@@ -130,7 +174,7 @@ async function analyzeComprobante(content, opts = {}) { // opts.model: otro mode
     max_tokens: /^claude-(opus|sonnet|fable|haiku)-5/.test(model) ? 8000 : 600, // los modelos 5.x piensan antes de contestar (se paga sólo lo usado)
     messages: [{
       role: 'user',
-      content: [imageBlock, { type: 'text', text: PROMPT }]
+      content: [imageBlock, { type: 'text', text: wantDocs ? PROMPT_DOCS : PROMPT }]
     }]
   };
 
@@ -148,10 +192,22 @@ async function analyzeComprobante(content, opts = {}) { // opts.model: otro mode
     const blocks = resp.data && resp.data.content;
     const textBlock = Array.isArray(blocks) ? blocks.find(b => b && b.type === 'text') : null;
     const raw = textBlock ? textBlock.text : '';
-    const parsed = parseJsonLoose(raw);
+    let parsed = parseJsonLoose(raw);
+    if (!parsed && wantDocs) parsed = firstJsonObject(raw); // #1173b: dos objetos / objeto + frase ⇒ se lee el primero (solo con documentos pedidos)
     if (!parsed) {
-      logger.warn(`[comprobante-ai] respuesta sin JSON parseable: ${String(raw).slice(0, 200)}`);
-      return { ok: false, error: 'Respuesta de IA sin JSON válido', rawText: raw };
+      logger.warn(`[comprobante-ai] respuesta sin JSON parseable: ${wantDocs ? '(no se registra: puede traer documentos)' : String(raw).slice(0, 200)}`);
+      // #1173 (réplica #242): si se pidieron documentos, el texto crudo puede traerlos: no se devuelve (no se guarda un documento con la lectura).
+      return { ok: false, error: 'Respuesta de IA sin JSON válido', rawText: wantDocs ? null : raw };
+    }
+
+    // #1173 (réplica #242): los documentos pedidos para "CBU por DNI" NO se guardan con la lectura (`rawText` va a la base): se
+    // devuelven aparte (`payerDocs`) y se sacan del texto. (`cuit_origen` es anterior, #999: sigue como estaba.)
+    let rawOut = raw, docs = null;
+    if (wantDocs) {
+      const _doc = (v) => ((typeof v === 'string' || (typeof v === 'number' && Number.isSafeInteger(v))) ? (String(v).trim() || null) : null); // texto o número entero; una lista, un objeto o un booleano no es un dato confiable
+      docs = { originDoc: _doc(parsed.documento_origen), destDoc: _doc(parsed.documento_destino) };
+      const clean = Object.assign({}, parsed); delete clean.documento_origen; delete clean.documento_destino;
+      rawOut = JSON.stringify(clean);
     }
 
     const amountNum0 = (parsed.monto === null || parsed.monto === undefined)
@@ -162,7 +218,7 @@ async function analyzeComprobante(content, opts = {}) { // opts.model: otro mode
     const amt = resolveAmount(parsed, amountNum0);
     const amountNum = amt.amount;
 
-    return {
+    return Object.assign(docs ? { payerDocs: docs } : {}, {
       ok: true,
       isComprobante: !!parsed.es_comprobante,
       confidence: typeof parsed.confianza === 'number' ? parsed.confianza : 0,
@@ -179,9 +235,9 @@ async function analyzeComprobante(content, opts = {}) { // opts.model: otro mode
       destCbu: parsed.cbu_destino ? String(parsed.cbu_destino).trim() : null,
       bank: parsed.banco ? String(parsed.banco).trim() : null,
       paymentDate: parsed.fecha ? String(parsed.fecha).trim() : null,
-      rawText: raw,
+      rawText: rawOut,
       model
-    };
+    });
   } catch (err) {
     const detail = err.response
       ? `HTTP ${err.response.status} ${JSON.stringify(err.response.data).slice(0, 200)}`
@@ -245,4 +301,4 @@ function receiptDateNear(paymentDate, when) {
   return Math.abs(Date.UTC(+m[3], +m[2] - 1, +m[1], 15) - t) <= 36 * 3600 * 1000; // 15 UTC = mediodía argentino
 }
 
-module.exports = { isEnabled, analyzeComprobante, getModel, parseArAmount, resolveAmount, resolveCoelsa, parseOriginAccount, originAccountMatchesCbu, receiptDateNear };
+module.exports = { _docsRequest: { PROMPT_DOCS, PROMPT, firstJsonObject }, isEnabled, analyzeComprobante, getModel, parseArAmount, resolveAmount, resolveCoelsa, parseOriginAccount, originAccountMatchesCbu, receiptDateNear };

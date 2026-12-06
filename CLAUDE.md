@@ -43,6 +43,8 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
 
 ## Estructura
 
+- `src/services/dniCbu.js` + bloque `#242 CBU POR DNI` de `server.js` — 🪪 CBU por DNI (#1173, réplica #242 de AUTOREEMBOLSOS; llave
+  `Config['dniCbu'].enabled`, APAGADA de fábrica). Detalle en `docs/ARCHITECTURE.md` → "🪪 CBU por DNI".
 - `server.js` (~15.7k líneas) — entry point. ~180 rutas, authMiddleware inline (~L2477),
   Socket.IO (~L7325), motores cron por setInterval (~L14100+), bootstrap async con SSM
   (final del archivo). Comentario dice "en migración" pero en la práctica sigue
@@ -258,6 +260,19 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
   acoplada a `USERS_LIST_FIELDS` del backend (columna nueva ⇒ sumar campo al select).
   Detalle completo de trampas en `docs/ARCHITECTURE.md` §7.
 
+- **CBU por DNI (#1173, réplica #242 de AUTOREEMBOLSOS; APAGADO de fábrica, llave = `Config['dniCbu'].enabled` — acá no hay `featureFlags`):**
+  todo lugar NUEVO que le muestre o le valide el CBU a un cliente pasa por `_cbuForUser(userId)` (nunca `getConfig('cbu')` directo). El especial
+  vive solo en `Config['dniCbu']`: no sumarlo a `Config['cbu']`, a la rotación ni a las cuentas de un banco (es una cuenta SIN carga automática).
+  `User.dni` guarda SIEMPRE el DNI (nunca CUIT/CUIL), sale solo de `dniCbu.dniFromIdDoc` sobre un campo de ORIGEN, jerarquía manual > banco >
+  comprobante, sin pisar. **Defensas que no se aflojan sin el owner:** el banco enseña solo con la carga AUTOMÁTICA contra el comprobante leído
+  de ese cliente (`_dniCbuAutoLinked`: nunca cliente de confianza sin leer, carga adelantada, lo hecho a mano ni un saliente); el comprobante
+  solo si el DESTINO leído es una cuenta nuestra y el ordenante no somos nosotros; Finpro solo con la marca `fromCUITSource` o consultando a
+  Coelsa. Aprender el DNI va SIN `await` y con `.catch` en los flujos de carga. Toda lectura de la llave en un camino de siempre va por
+  `_dniCbuKeyOn()` (memoria de 30 s): apagada no se leen usuarios ni se escribe nada. Los campos `dni*` / `cbuMode*` son `select:false`: no
+  mandarlos a la app, a publicistas ni a un log en claro (`maskDni`); las notas del chat no llevan el DNI; `dni` / `ownDocs` siguen en
+  `_AUDIT_SECRET_RX`. Guardar la config es del dueño (`OWNER_ONLY_MUTATIONS`). Con documentos pedidos a la IA, un comprobante que apagado se
+  leía nunca puede quedar en error (`PROMPT_DOCS` por anclas que degradan + `firstJsonObject`). No renombrar `// ===== #242 CBU POR DNI` /
+  `// ===== fin #242 CBU POR DNI =====`. Test: `node scripts/test-dni-cbu.js`.
 - **Landing ÚNICA para todas las páginas (#1172):** la landing de Vercel elige el servidor por el código de campaña (`GET /api/landing/campaign-exists`
   en cada uno; gana el primero de `BACKENDS` que la tenga activa). **Página nueva = agregarla a `BACKENDS` en `landing/index.html` (y volver a subir
   la landing) + env `SITE_URL` en su AWS + `siblingSites`** (panel 🔗 Otras páginas / env `SIBLING_SITES`, para que el alta de campaña no repita códigos).
@@ -655,6 +670,10 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
 
 ## Reglas permanentes del owner (valen en TODOS sus repos)
 
+- **CBU por DNI (owner, 2026-12-06):** el DNI del cliente se guarda SIEMPRE como DNI (nunca CUIT/CUIL) y solo del documento de QUIEN
+  ENVÍA (nunca del titular / banco que recibe); ante la duda no se guarda nada. El comprobante es fuente válida y activa el CBU especial
+  por sí solo ("no va a pasar nunca q fingan un dni falso"). Sin DNI conocido ⇒ el CBU de todos. No cambiarlo sin que el owner lo pida. Y nunca
+  se le anota a un cliente el documento de una cuenta NUESTRA ni el de un tercero por un vínculo hecho a mano ("que no sea un descontrol").
 - **Bono general de carga: el % lo elige el owner (owner, 2026-12-04):** el bono general NO lleva el tope de 30% de los bonos
   automáticos ni ningún otro tope de % fuera del rango del panel (1–200%): se configura el bono que el owner quiera. Y va en TODA carga
   manual (también correcciones/devoluciones hechas desde el modal de carga): NO agregar un tilde "sin bono general". No cambiar ninguna
