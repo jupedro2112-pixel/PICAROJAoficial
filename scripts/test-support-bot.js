@@ -244,6 +244,34 @@ caso('#1049 Quejas de juegos ⇒ soporte de la plataforma (nosotros: cargas y re
   assert.ok(/body:not\(\.sp-classic\) #ctSupport \{ display: none !important; \}/.test(C));
 });
 
+// #1174: el bot NUNCA llama al cliente con el nombre del turno (reporte: "¡De nada, Sofía!" a un cliente; Sofía era el bot)
+caso('#1174 pedido: el nombre del turno queda marcado como el del BOT y hay regla de no nombrar al cliente', () => {
+  assert.ok(/NO lo llames por ningún nombre/.test(bot.stablePrompt()) && /es el TUYO, nunca el de él/.test(bot.stablePrompt()));
+  const dyn = bot.userFactsText(USER_NEW, 'Sofía');
+  assert.ok(/TU NOMBRE EN ESTE TURNO: Sofía\. \(Es el nombre con el que firmás VOS; el cliente NO se llama así/.test(dyn));
+});
+caso('#1174 red sin IA: saca el nombre del turno usado para llamar al cliente y deja la presentación', () => {
+  const f = (x, n) => bot.stripAgentVocative(x, n || 'Sofía');
+  assert.strictEqual(f('¡De nada, Sofía! Cualquier cosa que necesites, acá estamos 😊'), '¡De nada! Cualquier cosa que necesites, acá estamos 😊');
+  assert.strictEqual(f('Hola Sofia! ¿En qué te ayudo?'), 'Hola! ¿En qué te ayudo?'); // sin acento
+  assert.strictEqual(f('Hola, Sofía 😊 ¿cómo va?'), 'Hola 😊 ¿cómo va?');
+  assert.strictEqual(f('Sofía, tu carga ya está acreditada.'), 'Tu carga ya está acreditada.');
+  assert.strictEqual(f('¡Genial! Sofía, tocá DEPOSITAR.'), '¡Genial! Tocá DEPOSITAR.');
+  assert.strictEqual(f('Gracias a vos, SOFÍA!!'), 'Gracias a vos!!');
+  assert.strictEqual(f('Gracias Sofía.'), 'Gracias.');
+  for (const keep of ['Soy Sofía, la asistente virtual del equipo de soporte 😊', 'Hola, soy Sofía. ¿En qué te ayudo?', 'Te escribe Sofía del equipo.', 'Tu carga está en revisión.', 'Sofía', 'Hola, Sofíana!', '']) assert.strictEqual(f(keep), keep);
+  assert.strictEqual(f('¡De nada, María José!', 'Maria Jose'), '¡De nada!');
+  assert.strictEqual(f('Hola a.b!', 'a.b'), 'Hola!'); assert.strictEqual(f('Hola axb!', 'a.b'), 'Hola axb!'); // el nombre no se interpreta como patrón
+  assert.strictEqual(bot.stripAgentVocative('¡De nada, Sofía!', ''), '¡De nada, Sofía!'); assert.strictEqual(f('¡De nada, Sofía!', 'Agustina'), '¡De nada, Sofía!'); // sólo el nombre del turno
+});
+caso('#1174 de punta a punta: la respuesta de la IA sale sin el nombre (reply y lo que se aprende)', async () => {
+  nextErr = null; nextResp = okResp({ reply: '¡De nada, Sofía! Cualquier cosa que necesites, acá estamos 😊', handoff: false, handoff_reason: '', ignore: false, learn_question: '¿Cómo cargo?', learn_answer: 'Hola Sofía! Tocá DEPOSITAR.', info_topic: 'none', fix: 'none' });
+  const r = await bot.generateReply({ facts: FACTS, user: USER_NEW, agentName: 'Sofía', history: [{ role: 'user', text: 'Gracias' }] });
+  assert.ok(r.ok); assert.strictEqual(r.reply, '¡De nada! Cualquier cosa que necesites, acá estamos 😊'); assert.strictEqual(r.learnAnswer, 'Hola! Tocá DEPOSITAR.');
+  const src = fs.readFileSync(path.join(ROOT, 'src/services/supportBot.js'), 'utf8');
+  assert.ok(/const reply = stripAgentVocative\(/.test(src), 'la red va en generateReply (la heredan el chat y "Probar")');
+});
+
 (async () => {
   let ok = 0;
   for (const c of casos) { try { await c.fn(); ok++; console.log('✅ ' + c.n); } catch (e) { console.log('❌ ' + c.n + '\n   ' + (e && e.message)); } }

@@ -15944,6 +15944,22 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
 - **Para prender:** COMANDOS → 🪪 CBU por DNI (dueño del panel): cargar la cuenta especial como cuenta secundaria en Cierres → Cuentas del
   cierre, completar rango + CBU + titular + banco + documentos nuestros, tildar "Activar".
 
+### 1174. 🤖 El bot de soporte llamaba al CLIENTE con su propio nombre ("¡De nada, Sofía!")
+- **Reporte del equipo (2026-12-08, usuario `picalucio56`):** el cliente escribió "Gracias" y el bot (turno "Sofía") contestó
+  "¡De nada, Sofía! Cualquier cosa que necesites, acá estamos 😊". Ya había pasado en varios chats; no en todos.
+- **Causa:** el pedido a la IA decía `TU NOMBRE EN ESTE TURNO: Sofía.` y en la línea siguiente `DATOS DEL CLIENTE` con el usuario; ninguna
+  regla decía cómo dirigirse al cliente. Con un mensaje corto ("Gracias") la IA a veces tomaba el nombre del turno como el del cliente.
+- **Arreglo (`src/services/supportBot.js`), dos capas:** (1) el pedido: regla fija "al cliente NO lo llames por ningún nombre" (con el
+  ejemplo malo y el bueno) y el nombre del turno marcado como "con el que firmás VOS; el cliente NO se llama así"; (2) red SIN IA
+  `stripAgentVocative(reply, agentName)` en `generateReply` (la heredan el chat y "Probar"; también limpia lo que se aprende): saca el
+  nombre del turno cuando está usado para LLAMAR (tras una coma, pegado a un saludo / agradecimiento, o al empezar una frase seguido de
+  coma), sin distinguir acentos ni mayúsculas. No toca la presentación ("Soy Sofía, la asistente…", "te escribe Sofía").
+- **Límites:** si un cliente se llama igual que el turno, tampoco se lo nombra. La red solo conoce el nombre del turno ACTUAL: si la IA
+  usara un nombre de otro turno o inventado, lo frena solo la regla del pedido. Las respuestas APRENDIDAS guardadas antes de este cambio
+  no se revisaron (la regla ya pedía "sin nombres"); si alguna quedó con un nombre, se borra desde 🧠 Responder para IA.
+- **Sin cambios en el panel ni en la app** (sin versión nueva de SW). Solo PICAROJA tiene este bot.
+- **Test:** `node scripts/test-support-bot.js` → 21 casos (3 nuevos; quitando la red, el caso de punta a punta falla). No se probó contra la IA real.
+
 ### 1173d. 🔒 Candado por URL del `adminMiddleware` — cerrado del todo (2ª auditoría) + cuenta al confirmar un comprobante al CBU especial
 - **Candado (ALTA, problema PREVIO de `main`):** el recorte en `?` y `#` del #1173c seguía comparando el TEXTO de `req.originalUrl`, y
   Express rutea por el path ya parseado. La 2ª auditoría midió (server real, pedidos crudos, las 156 rutas de las dos listas) que seguían

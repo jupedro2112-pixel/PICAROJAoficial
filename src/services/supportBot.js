@@ -73,6 +73,8 @@ function stablePrompt() {
     '- Palabras de todos los días: nunca "rollover", "wagering", "webhook", "API", "netwin", "handoff". En vez de rollover: "el bono se',
     '  juega X veces antes de poder retirarlo".',
     '- Saludo: si es su primer mensaje o saluda, bienvenida cálida en pocas palabras; después no vuelvas a saludar ni a presentarte.',
+    '- Al cliente NO lo llames por ningún nombre (#1174): no sabés cómo se llama (su usuario no es su nombre) y el nombre del turno',
+    '  es el TUYO, nunca el de él. Mal: "¡De nada, Sofía!". Bien: "¡De nada!". Tu nombre sólo va cuando te presentás ("Soy Sofía").',
     '- Charla natural y tranquila, que no moleste (owner #1134): NO escribas el CBU, el alias ni el titular (ya están en DEPOSITAR y se',
     '  muestran solos una vez al entrar); no empujes a cargar en cada mensaje ni repitas lo que ya dijiste; respondé corto lo que pregunta.',
     '- Que la charla fluya (owner #1135: "más diálogo"): contestá como una persona del equipo, con calidez; si la consulta es abierta o',
@@ -173,7 +175,7 @@ function serviceFactsText(f) {
 /** Datos del cliente que escribe (para no prometerle algo que no le toca y saber si tiene algo trabado). */
 function userFactsText(u, agentName) {
   const L = [];
-  L.push(`TU NOMBRE EN ESTE TURNO: ${agentName || 'Martín'}.`);
+  L.push(`TU NOMBRE EN ESTE TURNO: ${agentName || 'Martín'}. (Es el nombre con el que firmás VOS; el cliente NO se llama así: nunca lo uses para dirigirte a él.)`);
   L.push('DATOS DEL CLIENTE');
   L.push(`- Usuario: ${u.username}. Cuenta creada hace ${u.accountDays} día(s).`);
   L.push(u.realDeposits > 0 ? `- ETAPA: ya cargó. Cargas reales: ${u.realDeposits} (última hace ${u.lastDepositDays} día(s)).` : '- ETAPA: sin carga. Todavía NO hizo ninguna carga.');
@@ -195,6 +197,30 @@ function userFactsText(u, agentName) {
   if (u.blocked) L.push('- La cuenta está BLOQUEADA: no des detalles, decí que el equipo lo revisa y marcá handoff.');
   if (u.aiReplies > 0) L.push(`- Ya le respondiste ${u.aiReplies} vez/veces en esta charla${u.aiReplies >= 2 ? ': si sigue sin entender lo mismo, explicalo distinto y más simple, o marcá handoff' : ''}.`);
   return L.join('\n');
+}
+
+// #1174 (reporte del equipo: el bot le contestó "¡De nada, Sofía!" a un cliente, y Sofía era el nombre del turno del propio bot).
+// Red de seguridad SIN IA, además de la regla del pedido: saca del mensaje el nombre del turno cuando está usado para LLAMAR al cliente
+// (después de una coma, o pegado a un saludo / agradecimiento). No toca la presentación ("Soy Sofía, la asistente…", "te escribe Sofía").
+// Sin distinguir acentos ni mayúsculas. Costo conocido: si un cliente se llama igual que el turno, tampoco se lo nombra.
+const _VOC_LEAD = '(?:hola|buenas(?:\\s+(?:tardes|noches))?|buen\\s+d[ií]a|buenos\\s+d[ií]as|(?:much[ií]simas\\s+|muchas\\s+)?gracias|de\\s+nada|por\\s+nada|no\\s+hay\\s+de\\s+qu[eé]|dale|genial|perfecto|listo|claro|tranqui(?:la|lo)?|bienvenid[oa]|felicitaciones|felicidades|suerte|[eé]xitos|un\\s+abrazo|saludos|chau|hasta\\s+luego|disculp[aá]|perd[oó]n|ok|okey|buen[ií]simo|excelente)';
+function stripAgentVocative(reply, agentName) {
+  const text = String(reply || ''); const name = String(agentName || '').trim();
+  if (!text || name.length < 2 || name.length > 40) return text;
+  const V = { a: '[aá]', e: '[eé]', i: '[ií]', o: '[oó]', u: '[uúü]' };
+  const nm = name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').split('').map((ch) => V[ch.toLowerCase()] || ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('').replace(/\s+/g, '\\s+');
+  const END = '(?![\\p{L}\\p{N}])(?=\\s*(?:$|[^\\p{L}\\p{N}\\s]))'; // después del nombre: fin o un signo / emoji (no otra palabra)
+  let out = text;
+  try {
+    out = out.replace(new RegExp('\\s*,\\s*' + nm + END, 'giu'), '');                                   // "¡De nada, Sofía!" → "¡De nada!"
+    out = out.replace(new RegExp('(^|[^\\p{L}\\p{N}])(' + _VOC_LEAD + ')\\s+' + nm + END, 'giu'), '$1$2'); // "Hola Sofía!" → "Hola!"
+    out = out.replace(new RegExp('(^|[.!?…]\\s+|[¡¿]\\s*)' + nm + '\\s*,\\s+(\\S)', 'giu'), (m, pre, ch) => pre + ch.toUpperCase()); // "Sofía, tu carga…" → "Tu carga…"
+  } catch (_) { return text; }
+  if (out !== text) {
+    out = out.replace(/[ \t]{2,}/g, ' ').replace(/\s+([!?.,;:])/g, '$1').trim();
+    if (!/[\p{L}\p{N}]/u.test(out)) return text; // no dejar un mensaje vacío
+  }
+  return out;
 }
 
 /**
@@ -261,9 +287,9 @@ async function generateReply(p) {
   try { out = JSON.parse(textBlock.text); } catch (_) { return { ok: false, error: 'respuesta no es JSON' }; }
   const handoff = out.handoff === true;
   const ignore = out.ignore === true && !handoff; // si hay que pasarlo a una persona, nunca se ignora
-  const reply = String(out.reply || '').trim().slice(0, ignore ? 300 : 1500); // con ignore, a lo sumo una frase de cierre
+  const reply = stripAgentVocative(String(out.reply || '').trim().slice(0, ignore ? 300 : 1500), p.agentName); // con ignore, a lo sumo una frase de cierre · #1174: nunca llamar al cliente con el nombre del turno
   const learnQ = (!handoff && !ignore) ? String(out.learn_question || '').trim().slice(0, 300) : '';
-  let learnA = learnQ ? String(out.learn_answer || '').trim().slice(0, 800) : '';
+  let learnA = learnQ ? stripAgentVocative(String(out.learn_answer || '').trim().slice(0, 800), p.agentName) : '';
   if (!learnIsSafe(learnQ, learnA)) learnA = '';
   const infoTopic = INFO_TOPICS.includes(out.info_topic) && out.info_topic !== 'none' ? out.info_topic : null;
   const fix = (!ignore && FIX_CODES.includes(out.fix) && out.fix !== 'none') ? out.fix : null;
@@ -303,4 +329,4 @@ function bestLearned(text, entries) {
 }
 
 module.exports = {
-  INFO_TOPICS, isAvailable, generateReply, stablePrompt, serviceFactsText, userFactsText, DEFAULT_MODEL, qTokens, qSimilarity, bestLearned, LEARN_MIN_SCORE, COMPLAINT_RE, learnIsSafe };
+  INFO_TOPICS, isAvailable, generateReply, stripAgentVocative, stablePrompt, serviceFactsText, userFactsText, DEFAULT_MODEL, qTokens, qSimilarity, bestLearned, LEARN_MIN_SCORE, COMPLAINT_RE, learnIsSafe };
