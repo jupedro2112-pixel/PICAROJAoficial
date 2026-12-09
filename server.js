@@ -7069,9 +7069,16 @@ const OWNER_ONLY_MUTATIONS = [
   /^\/api\/admin\/sibling-sites$/i, // #1172b: a qué otras páginas se les pregunta por un código de campaña (sacar una deja pasar códigos repetidos)
   /^\/api\/admin\/dni-cbu\/config$/i // #242 CBU por DNI: el CBU ESPECIAL que ven algunos clientes decide a dónde va la plata ⇒ sólo el dueño (como /api/admin/cbu)
 ];
+// #1173d (seguridad): las listas de arriba se comparan contra el path que Express usó para RUTEAR (`baseUrl + path`, ya parseado),
+// no contra el texto crudo de `originalUrl`: con una URL absoluta (`POST http://h/api/admin/cbu`) o una barra invertida + `#`
+// (`/api/admin\cbu#x`) el texto no coincidía con la regla pero Express atendía la ruta igual (medido: 81 combinaciones ruta × rol).
+// Se normaliza `\` → `/` y se quitan las barras del final (#995). No volver a leer `originalUrl` para un candado.
+function _authzPath(req) {
+  return String((req.baseUrl || '') + (req.path || '')).replace(/\\/g, '/').replace(/\/+$/, '');
+}
 const adminMiddleware = (req, res, next) => {
   if (req.method !== 'GET' && req.method !== 'HEAD' && req.user && req.user.role === 'admin') {
-    const p0 = String(req.originalUrl || req.url || '').split(/[?#]/)[0].replace(/\/+$/, ''); // #1173c: también se corta en '#': Express atiende /ruta#x igual que /ruta y la regla con $ no la veía
+    const p0 = _authzPath(req); // #1173c/#1173d: el path que RUTEA Express, no el texto de la URL
     if (OWNER_ONLY_MUTATIONS.some((re) => re.test(p0)) && !_isPanelOwner(req)) { logger.warn(`[authz] ${req.user.username} (no es el dueño) intentó ${req.method} ${p0}`); return res.status(403).json({ error: 'Esto lo cambia sólo el dueño del panel.' }); }
   }
   if (req.user.role !== 'admin' && req.user.role !== 'depositor' && req.user.role !== 'withdrawer' && req.user.role !== 'cajero' && req.user.role !== 'comunidad') {
@@ -7080,7 +7087,7 @@ const adminMiddleware = (req, res, next) => {
   if (req.user.role !== 'admin' && req.method !== 'GET' && req.method !== 'HEAD') {
     // #995 (seguridad): sin las barras del final — Express (no estricto) atiende /api/users/<id>/ igual que /api/users/<id> y la regla con $
     // no la veía: un agente podía borrar clientes o cambiarles el teléfono (y recuperar la clave por SMS) con una barra al final.
-    const p = String(req.originalUrl || req.url || '').split(/[?#]/)[0].replace(/\/+$/, ''); // #1173c: idem (con '#')
+    const p = _authzPath(req); // #1173c/#1173d: idem
     if (STAFF_DENY_MUTATIONS.some((re) => re.test(p))) { logger.warn(`[authz] ${req.user.username} (${req.user.role}) intentó ${req.method} ${p}`); return res.status(403).json({ error: 'Solo el administrador general puede hacer esto.' }); }
   }
   next();
@@ -28080,7 +28087,10 @@ app.post('/api/admin/deposit-reviews/:id/confirm', authMiddleware, depositorMidd
       const mv = await BankMovement.findOne({ movementId: c.matchedMovementId }).select('movementId coelsaCode externalId').lean();
       if (mv) _reference = `vip-hg-${String(mv.coelsaCode || mv.externalId || '').trim() || mv.movementId}`;
     }
-    await _agentDepositHandler(req, proxy, { userId: c.userId, amount, bonus: Number(req.body && req.body.bonus) || 0, platform: req.body && req.body.platform, description: `Carga automática · confirmada por ${req.user.username || 'agente'}`, _fromReviewId: id, _reference, _payer: { cbu: c.originCbu, cuit: c.originCuit, name: c.originHolder } /* #1033 */, bankAccount: (req.body && req.body.bankAccount) || (await _dniCbuReviewAccount(c)) || await _bankAccountForCbu(c.destCbu) }); // #1001 · #1173c: un comprobante special_cbu va a la cuenta ESPECIAL aunque mostrara el alias o el CBU recortado
+    // #1173d: primero la cuenta que el comprobante MUESTRA (CBU completo de una cuenta del cierre); solo si eso no dice nada
+    // (alias, recortado ⇒ 'main') vale la cuenta especial de HOY — si el CBU especial se cambió en el medio, la plata entró en la vieja.
+    const _drvDestAcct = await _bankAccountForCbu(c.destCbu);
+    await _agentDepositHandler(req, proxy, { userId: c.userId, amount, bonus: Number(req.body && req.body.bonus) || 0, platform: req.body && req.body.platform, description: `Carga automática · confirmada por ${req.user.username || 'agente'}`, _fromReviewId: id, _reference, _payer: { cbu: c.originCbu, cuit: c.originCuit, name: c.originHolder } /* #1033 */, bankAccount: (req.body && req.body.bankAccount) || (_drvDestAcct && _drvDestAcct !== 'main' ? _drvDestAcct : null) || (await _dniCbuReviewAccount(c)) || _drvDestAcct }); // #1001 · #1173c: un comprobante special_cbu va a la cuenta ESPECIAL aunque mostrara el alias o el CBU recortado
     if (out.status !== 200 || !out.json || out.json.error) {
       await Comprobante.updateOne({ id }, { $set: { reviewStatus: 'pending', reviewResolution: null, reviewedBy: null, reviewedAt: null } });
       return res.status(out.status && out.status !== 200 ? out.status : 400).json({ error: (out.json && out.json.error) || 'No se pudo cargar' });

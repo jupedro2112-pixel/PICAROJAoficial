@@ -680,17 +680,28 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
   }
   // ---- #1173c (auditoría de la réplica): H1 '#' en la URL, dueño ADENTRO de la ruta, llave sin memoria al escribir, H2, H3
   {
-    const amSrc = between(srv, 'const adminMiddleware = (req, res, next) => {', '\n};') + '\n};';
+    const amSrc = between(srv, 'function _authzPath(req) {', '\n}\n') + '\n}\n' + between(srv, 'const adminMiddleware = (req, res, next) => {', '\n};') + '\n};';
+    // el path que Express usa para RUTEAR (parseurl): camino rápido si empieza con "/" y no trae "#" ni blancos; si no, url.parse (legado)
+    const exPath = (u) => (u[0] === '/' && !/[#\t\n\f\r \uFEFF]/.test(u)) ? u.split('?')[0] : (require('url').parse(u).pathname || '');
     const lst = (name) => { const i = srv.indexOf('const ' + name + ' = ['); const j = srv.indexOf('\n];', i); return new Function('return ' + srv.slice(i + ('const ' + name + ' = ').length, j) + '\n]')(); }; // eslint-disable-line no-new-func
     const mkAm = (src) => new Function('OWNER_ONLY_MUTATIONS', 'STAFF_DENY_MUTATIONS', '_isPanelOwner', 'logger', src + '\nreturn adminMiddleware;')(lst('OWNER_ONLY_MUTATIONS'), lst('STAFF_DENY_MUTATIONS'), (req) => req.user.owner === true, { warn() {} }); // eslint-disable-line no-new-func
-    const pass = (am, url, user, method) => { let code = 'next'; am({ method: method || 'POST', originalUrl: url, user }, { status(c) { code = c; return this; }, json() { return this; } }, () => {}); return code; };
-    const am = mkAm(amSrc), amOld = mkAm(mut(mut(amSrc, "split(/[?#]/)[0].replace(/\\/+$/, ''); // #1173c: también", "split('?')[0].replace(/\\/+$/, ''); // también"), "split(/[?#]/)[0].replace(/\\/+$/, ''); // #1173c: idem", "split('?')[0].replace(/\\/+$/, ''); // idem"));
+    const pass = (am, url, user, method) => { let code = 'next'; am({ method: method || 'POST', originalUrl: url, baseUrl: '', path: exPath(url), user }, { status(c) { code = c; return this; }, json() { return this; } }, () => {}); return code; };
+    const A1 = "_authzPath(req); // #1173c/#1173d: el path que RUTEA Express, no el texto de la URL", A2 = "_authzPath(req); // #1173c/#1173d: idem";
+    const txt = (sep) => "String(req.originalUrl || req.url || '').split(" + sep + ")[0].replace(/\\/+$/, '');";
+    const am = mkAm(amSrc), amOld = mkAm(mut(mut(amSrc, A1, txt("'?'")), A2, txt("'?'"))), amTxt = mkAm(mut(mut(amSrc, A1, txt('/[?#]/')), A2, txt('/[?#]/')));
     const notOwner = { role: 'admin', username: 'otro', owner: false }, owner = { role: 'admin', username: 'jefe', owner: true }, dep = { role: 'depositor', username: 'caja' };
     const tails = ['', '#x', '#', '?a#b', '?a=1', '/', '/#x', '//?x#y'];
     for (const base0 of ['/api/admin/dni-cbu/config', '/api/admin/cbu']) {
       t('H1 ' + base0 + ': un admin que NO es el dueño rebota con cualquier cola (#x, #, ?a#b, barra); el dueño pasa', tails.every((x) => pass(am, base0 + x, notOwner) === 403) && tails.every((x) => pass(am, base0 + x, owner) === 'next'));
       t('H1 ' + base0 + ': con %23 (no es un "#": Express no atiende esa ruta) el middleware contesta lo MISMO que antes', pass(am, base0 + '%23', notOwner) === pass(amOld, base0 + '%23', notOwner) && pass(am, base0 + '%23x', dep) === pass(amOld, base0 + '%23x', dep));
       t('mutación (H1) ' + base0 + ': recortar solo en "?" → el "#x" pasa (se nota)', pass(amOld, base0 + '#x', notOwner) === 'next' && pass(amOld, base0 + '#', notOwner) === 'next' && pass(amOld, base0 + '?a#b', notOwner) === 403);
+    }
+    { // #1173d: el candado mira el path que RUTEA Express, no el texto de la URL (URL absoluta · barra invertida + "#")
+      const odd = ['http://h/api/admin/cbu', 'http://h/api/admin/cbu#x', '/api/admin\\cbu#x', 'http://h/api/admin/dni-cbu/config', '/api/admin\\dni-cbu\\config#'];
+      t('H1d: URL absoluta y barra invertida + "#" ⇒ el admin que NO es el dueño rebota igual; el dueño pasa', odd.every((u) => pass(am, u, notOwner) === 403) && odd.every((u) => pass(am, u, owner) === 'next'));
+      t('H1d staff: las mismas formas rebotan para cargas en una ruta vedada', ['http://h/api/users/u1', '/api\\users/u1#x', 'http://h/api/admin/dni-cbu/backfill'].every((u) => pass(am, u, dep) === 403));
+      t('mutación (H1d): comparar el TEXTO de la URL (aunque corte en "?" y "#") → esas formas pasan (se nota)', odd.every((u) => pass(amTxt, u, notOwner) === 'next') && pass(amTxt, 'http://h/api/users/u1', dep) === 'next');
+      t('H1d: `_authzPath` no lee `originalUrl`', !/originalUrl/.test(between(srv, 'function _authzPath(req) {', '\n}\n')) && !/originalUrl/.test(between(srv, 'const adminMiddleware = (req, res, next) => {', '\n};')));
     }
     t('H1 staff: config / recorrida / DNI a mano con "#x" rebotan para cargas (lista central); el modo no', ['/api/admin/dni-cbu/config#x', '/api/admin/dni-cbu/backfill#', '/api/admin/dni-cbu/user/u1/dni#x', '/api/users/u1#x'].every((u) => pass(am, u, dep) === 403) && pass(am, '/api/admin/dni-cbu/user/u1/mode#x', dep) === 'next' && pass(amOld, '/api/admin/dni-cbu/user/u1/dni#x', dep) === 'next');
     t('H1: los GET no cambian (el recorte solo corre al escribir)', pass(am, '/api/admin/dni-cbu/config#x', notOwner, 'GET') === 'next');
@@ -730,7 +741,12 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     Z = base({ bankAcct: acct, keyDown: true }); const dbDown = await Z.X._dniCbuReviewAccount({ bankMatchStatus: 'special_cbu', destCbu: CBU_SP });
     Z = base({ bankAcct: acct, flag: false }); const offKept = await Z.X._dniCbuReviewAccount({ bankMatchStatus: 'special_cbu', destCbu: 'cuenta.especial' });
     t('H2: si la config ya no tiene CBU o no se pudo leer ⇒ null (lo de hoy); apagada pero con el CBU guardado ⇒ sigue siendo la especial', noCbu === null && dbDown === null && offKept === 'acc-especial');
-    t('H2 enganche: el confirm de Cargas pendientes usa esa cuenta antes que el CBU leído del comprobante (y lo que elige el agente manda)', /bankAccount: \(req\.body && req\.body\.bankAccount\) \|\| \(await _dniCbuReviewAccount\(c\)\) \|\| await _bankAccountForCbu\(c\.destCbu\) \}\);/.test(between(srv, "app.post('/api/admin/deposit-reviews/:id/confirm'", "app.post('/api/admin/deposit-reviews/:id/reject'")));
+    { // #1173d: orden de la cuenta al confirmar = lo que elige el agente > la cuenta que el comprobante MUESTRA (CBU completo de una cuenta del cierre) > la especial de hoy > principal
+      const cf = between(srv, "app.post('/api/admin/deposit-reviews/:id/confirm'", "app.post('/api/admin/deposit-reviews/:id/reject'");
+      t('H2 enganche: el confirm de Cargas pendientes respeta ese orden (y lo que elige el agente manda)', cf.includes("const _drvDestAcct = await _bankAccountForCbu(c.destCbu);") && cf.includes("bankAccount: (req.body && req.body.bankAccount) || (_drvDestAcct && _drvDestAcct !== 'main' ? _drvDestAcct : null) || (await _dniCbuReviewAccount(c)) || _drvDestAcct });"));
+      const pick = (body, dest, special) => body || (dest && dest !== 'main' ? dest : null) || special || dest;
+      t('H2 orden: CBU completo de una cuenta del cierre gana aunque el especial haya cambiado; alias / recortado ⇒ la especial; sin especial ⇒ principal', pick(null, 'vieja', 'nueva') === 'vieja' && pick(null, 'main', 'nueva') === 'nueva' && pick(null, 'main', null) === 'main' && pick('elegida', 'vieja', 'nueva') === 'elegida');
+    }
     t('mutación (H2): mirar el CBU del comprobante → con alias cae en "main" (se nota)', await (async () => { const Y = base({ bankAcct: acct, src: mut(block, 'return await _bankAccountForCbu(cfg.cbu);', 'return await _bankAccountForCbu(c.destCbu);') }); return (await Y.X._dniCbuReviewAccount({ bankMatchStatus: 'special_cbu', destCbu: 'cuenta.especial' })) === 'main'; })());
     Z = base({ bankAcct: acct }); const pOk = await Z.call('GET /api/admin/dni-cbu/config', { user: as('admin') }); Z = base({ noAcct: true }); const pNo = await Z.call('GET /api/admin/dni-cbu/config', { user: as('admin') });
     t('H2 tarjeta: avisa si la cuenta especial NO está en "Cuentas del cierre" (y no avisa si está)', !pOk.body.warnings.some((w) => /Cuentas del cierre/.test(w)) && pNo.body.warnings.filter((w) => /NO está cargada como cuenta secundaria/.test(w)).length === 1);

@@ -276,9 +276,11 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
   fuente nueva lo mira. Una ruta nueva que ESCRIBA lee la llave con `_dniCbuKeyOnFresh()` (sin memoria) y chequea rol / dueño ADENTRO de la
   ruta. Un comprobante `special_cbu` se confirma en Cargas pendientes y su cuenta del cierre sale de `_dniCbuReviewAccount` (#1173c). No renombrar `// ===== #242 CBU POR DNI` /
   `// ===== fin #242 CBU POR DNI =====`. Test: `node scripts/test-dni-cbu.js`.
-- **Listas por URL del `adminMiddleware` (#1173c):** `OWNER_ONLY_MUTATIONS` / `STAFF_DENY_MUTATIONS` comparan la URL recortada en `?` **y `#`**
-  (`.split(/[?#]/)[0]`; con solo `?`, `/api/admin/cbu#x` esquivaba la regla). No volver a recortar solo en `?`, y en una ruta sensible nueva
-  poner además el chequeo de rol / dueño ADENTRO de la ruta. Test: `node scripts/test-dni-cbu.js`.
+- **Listas por URL del `adminMiddleware` (#1173c / #1173d):** `OWNER_ONLY_MUTATIONS` / `STAFF_DENY_MUTATIONS` se comparan contra
+  `_authzPath(req)` (= `baseUrl + path`, lo que Express usó para RUTEAR), nunca contra el texto de `req.originalUrl`: con `#x`, una URL
+  absoluta o una barra invertida el texto no coincidía y Express atendía la ruta igual (un admin que no era el dueño cambiaba el CBU de todos).
+  No volver a leer `originalUrl` para un candado, y en una ruta sensible nueva poner además el chequeo de rol / dueño ADENTRO de la ruta.
+  Test: `node scripts/test-dni-cbu.js`.
 - **Landing ÚNICA para todas las páginas (#1172):** la landing de Vercel elige el servidor por el código de campaña (`GET /api/landing/campaign-exists`
   en cada uno; gana el primero de `BACKENDS` que la tenga activa). **Página nueva = agregarla a `BACKENDS` en `landing/index.html` (y volver a subir
   la landing) + env `SITE_URL` en su AWS + `siblingSites`** (panel 🔗 Otras páginas / env `SIBLING_SITES`, para que el alta de campaña no repita códigos).

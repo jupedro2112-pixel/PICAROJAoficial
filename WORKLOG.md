@@ -15944,11 +15944,29 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
 - **Para prender:** COMANDOS → 🪪 CBU por DNI (dueño del panel): cargar la cuenta especial como cuenta secundaria en Cierres → Cuentas del
   cierre, completar rango + CBU + titular + banco + documentos nuestros, tildar "Activar".
 
+### 1173d. 🔒 Candado por URL del `adminMiddleware` — cerrado del todo (2ª auditoría) + cuenta al confirmar un comprobante al CBU especial
+- **Candado (ALTA, problema PREVIO de `main`):** el recorte en `?` y `#` del #1173c seguía comparando el TEXTO de `req.originalUrl`, y
+  Express rutea por el path ya parseado. La 2ª auditoría midió (server real, pedidos crudos, las 156 rutas de las dos listas) que seguían
+  pasando dos formas: URL absoluta (`POST http://h/api/admin/cbu`) y barra invertida + `#` (`/api/admin\cbu#x`): 81 combinaciones ruta × rol
+  (p. ej. un admin que no es el dueño llegaba a `/api/admin/cbu`, borraba credenciales de hgcash / girox o cambiaba Finpro / rotación / Telegram;
+  cargas / cajero cambiaban comunidad, estrategia de bonos, encuesta, inactividad). **Arreglo:** función `_authzPath(req)` =
+  `baseUrl + path` (lo que Express usó para rutear), con `\` → `/` y sin barras al final; la usan los dos chequeos. Medido por el auditor
+  con esa misma expresión: 243 pedidos que pasaban ⇒ 0; 2.142 pedidos legítimos dan el mismo status que en `main`; el dueño nunca recibe 403.
+  Las rutas de `dni-cbu` ya no dependían de esto (chequeo de dueño / rol adentro). **No verificado:** si el balanceador de producción deja
+  llegar una URL absoluta o un `\` crudo (si no los deja, el salto ya no era alcanzable desde afuera).
+- **Cuenta al confirmar en Cargas pendientes (BAJA):** si el CBU especial se CAMBIABA entre que nace el comprobante y se confirma, la carga
+  quedaba en la cuenta especial NUEVA aunque el comprobante mostrara el CBU completo de la vieja. Orden nuevo: lo que elige el agente > la
+  cuenta que el comprobante MUESTRA (CBU completo de una cuenta del cierre) > la especial de hoy (alias / recortado) > principal.
+- **Sin cambiar (límite conocido):** si la IA devuelve DOS lecturas completas en una respuesta, el rescate toma la primera (apagado esa
+  respuesta daba error). No acredita un monto distinto: la carga automática usa el monto del movimiento real del banco y exige que coincida.
+- **Test:** `node scripts/test-dni-cbu.js` → 427 (el arnés emula cómo Express parsea la URL; mutación "comparar el texto" detectada).
+- **Esta última corrección (candado + orden de cuenta) no volvió al auditor:** la expresión del candado es la que él probó en su copia.
+
 ### 1173c. 🪪 CBU por DNI — correcciones de la auditoría de la réplica + #242d del origen — panel v332
 - **H1 (ALTA) — problema PREVIO de `main`, encontrado por la auditoría:** `adminMiddleware` comparaba la URL recortada solo en `?` contra
   `OWNER_ONLY_MUTATIONS` / `STAFF_DENY_MUTATIONS`. Con `#x` al final la regla (con `$`) no coincidía pero Express atiende la ruta igual: un admin
   que NO es el dueño podía hacer `POST /api/admin/cbu#x` (cambiar el CBU de todos) y, con la tarjeta nueva, `POST /api/admin/dni-cbu/config#x`;
-  y el staff, las rutas vedadas. **Arreglo:** el recorte es `.split(/[?#]/)[0]` en los dos lugares del middleware (nada más se tocó ahí).
+  y el staff, las rutas vedadas. **Arreglo (cerrado en #1173d, abajo):** primero se recortó en `?` y `#`; la 2ª auditoría mostró que no alcanzaba.
   `%23` no cambia (no es un `#`: Express no atiende esa ruta, 404). Además `POST /api/admin/dni-cbu/config` chequea al dueño ADENTRO de la ruta
   (`_isPanelOwner`), y modo / DNI a mano / recorrida repiten su rol adentro: no dependen solo de la lista por URL.
 - **H2 (MEDIA):** al confirmar en Cargas pendientes un comprobante `special_cbu` que mostraba el alias o el CBU recortado, la carga quedaba en
