@@ -701,6 +701,12 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
       t('H1d: URL absoluta y barra invertida + "#" ⇒ el admin que NO es el dueño rebota igual; el dueño pasa', odd.every((u) => pass(am, u, notOwner) === 403) && odd.every((u) => pass(am, u, owner) === 'next'));
       t('H1d staff: las mismas formas rebotan para cargas en una ruta vedada', ['http://h/api/users/u1', '/api\\users/u1#x', 'http://h/api/admin/dni-cbu/backfill'].every((u) => pass(am, u, dep) === 403));
       t('mutación (H1d): comparar el TEXTO de la URL (aunque corte en "?" y "#") → esas formas pasan (se nota)', odd.every((u) => pass(amTxt, u, notOwner) === 'next') && pass(amTxt, 'http://h/api/users/u1', dep) === 'next');
+      { // router montado (`app.use('/api/admin/inicio', …)`): con la URL en barras invertidas + "#" Express deja baseUrl '/api/admin/inicio' y path '//notif-center'
+        const ap = new Function(between(srv, 'function _authzPath(req) {', '\n}\n') + '\n}\nreturn _authzPath;')(); // eslint-disable-line no-new-func
+        const apOld = new Function(mut(between(srv, 'function _authzPath(req) {', '\n}\n'), ".replace(/\\/{2,}/g, '/')", '') + '\n}\nreturn _authzPath;')(); // eslint-disable-line no-new-func
+        t('H1d montado: baseUrl + path con barras repetidas ⇒ el mismo path que la forma normal', ap({ baseUrl: '/api/admin/inicio', path: '//notif-center' }) === '/api/admin/inicio/notif-center' && ap({ baseUrl: '/api/admin/inicio', path: '/notif-center/' }) === '/api/admin/inicio/notif-center' && ap({ baseUrl: '', path: '/api/admin//cbu' }) === '/api/admin/cbu');
+        t('mutación (H1d montado): sin juntar las barras repetidas → queda `//` (se nota)', apOld({ baseUrl: '/api/admin/inicio', path: '//notif-center' }) === '/api/admin/inicio//notif-center');
+      }
       t('H1d: `_authzPath` no lee `originalUrl`', !/originalUrl/.test(between(srv, 'function _authzPath(req) {', '\n}\n')) && !/originalUrl/.test(between(srv, 'const adminMiddleware = (req, res, next) => {', '\n};')));
     }
     t('H1 staff: config / recorrida / DNI a mano con "#x" rebotan para cargas (lista central); el modo no', ['/api/admin/dni-cbu/config#x', '/api/admin/dni-cbu/backfill#', '/api/admin/dni-cbu/user/u1/dni#x', '/api/users/u1#x'].every((u) => pass(am, u, dep) === 403) && pass(am, '/api/admin/dni-cbu/user/u1/mode#x', dep) === 'next' && pass(amOld, '/api/admin/dni-cbu/user/u1/dni#x', dep) === 'next');

@@ -15958,9 +15958,17 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
   quedaba en la cuenta especial NUEVA aunque el comprobante mostrara el CBU completo de la vieja. Orden nuevo: lo que elige el agente > la
   cuenta que el comprobante MUESTRA (CBU completo de una cuenta del cierre) > la especial de hoy (alias / recortado) > principal.
 - **Sin cambiar (límite conocido):** si la IA devuelve DOS lecturas completas en una respuesta, el rescate toma la primera (apagado esa
-  respuesta daba error). No acredita un monto distinto: la carga automática usa el monto del movimiento real del banco y exige que coincida.
-- **Test:** `node scripts/test-dni-cbu.js` → 427 (el arnés emula cómo Express parsea la URL; mutación "comparar el texto" detectada).
-- **Esta última corrección (candado + orden de cuenta) no volvió al auditor:** la expresión del candado es la que él probó en su copia.
+  respuesta daba error). En la carga automática normal no acredita un monto distinto (usa el monto del movimiento real del banco y exige
+  que coincida). **Excepción: la carga ADELANTADA** (banco caído) reserva el monto LEÍDO del comprobante, así que ahí una lectura rescatada
+  equivocada sí podría adelantar ese monto. Hace falta: función prendida + adelantada activa + la IA contestando dos lecturas completas con
+  montos distintos (la auditoría no lo vio ni lo pudo provocar con respuestas normales). Arreglo de fondo posible: dos lecturas con montos
+  distintos ⇒ no rescatar. Pendiente de decisión del owner.
+- **3ª pasada de auditoría (sobre este #1173d, server real):** 156 rutas × 3 roles × 37 formas de URL ⇒ ninguna llega a una ruta vedada;
+  2.142 pedidos legítimos iguales a `main`; el dueño nunca 403; el orden de la cuenta, medido. Encontró un residuo BAJO y quedó corregido:
+  en un router montado (`app.use('/api/admin/inicio', …)`) la URL en barras invertidas + `#` dejaba `req.path` en `//ruta` y un cajero
+  llegaba al candado de la clave de INICIO (no a la ruta: la ruta final volvía a dar 403) ⇒ `_authzPath` junta las barras repetidas.
+- **Test:** `node scripts/test-dni-cbu.js` → 429 (el arnés emula cómo Express parsea la URL — comparado por el auditor contra el `parseurl`
+  real, 500.000 URLs, 0 diferencias —; mutaciones "comparar el texto" y "sin juntar las barras" detectadas).
 
 ### 1173c. 🪪 CBU por DNI — correcciones de la auditoría de la réplica + #242d del origen — panel v332
 - **H1 (ALTA) — problema PREVIO de `main`, encontrado por la auditoría:** `adminMiddleware` comparaba la URL recortada solo en `?` contra

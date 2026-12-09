@@ -7090,7 +7090,7 @@ const adminMiddleware = (req, res, next) => {
 // (`/api/admin\cbu#x`) el texto no coincidía con la regla pero Express atendía la ruta igual (medido: 81 combinaciones ruta × rol).
 // Se normaliza `\` → `/` y se quitan las barras del final (#995). No volver a leer `originalUrl` para un candado.
 function _authzPath(req) {
-  return String((req.baseUrl || '') + (req.path || '')).replace(/\\/g, '/').replace(/\/+$/, '');
+  return String((req.baseUrl || '') + (req.path || '')).replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/\/+$/, ''); // barras repetidas ⇒ una: en un `app.use` montado, `\` + `#` dejaba `req.path` en `//ruta`
 }
 
 const depositorMiddleware = (req, res, next) => {
