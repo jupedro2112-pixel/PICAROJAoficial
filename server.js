@@ -7069,13 +7069,6 @@ const OWNER_ONLY_MUTATIONS = [
   /^\/api\/admin\/sibling-sites$/i, // #1172b: a qué otras páginas se les pregunta por un código de campaña (sacar una deja pasar códigos repetidos)
   /^\/api\/admin\/dni-cbu\/config$/i // #242 CBU por DNI: el CBU ESPECIAL que ven algunos clientes decide a dónde va la plata ⇒ sólo el dueño (como /api/admin/cbu)
 ];
-// #1173d (seguridad): las listas de arriba se comparan contra el path que Express usó para RUTEAR (`baseUrl + path`, ya parseado),
-// no contra el texto crudo de `originalUrl`: con una URL absoluta (`POST http://h/api/admin/cbu`) o una barra invertida + `#`
-// (`/api/admin\cbu#x`) el texto no coincidía con la regla pero Express atendía la ruta igual (medido: 81 combinaciones ruta × rol).
-// Se normaliza `\` → `/` y se quitan las barras del final (#995). No volver a leer `originalUrl` para un candado.
-function _authzPath(req) {
-  return String((req.baseUrl || '') + (req.path || '')).replace(/\\/g, '/').replace(/\/+$/, '');
-}
 const adminMiddleware = (req, res, next) => {
   if (req.method !== 'GET' && req.method !== 'HEAD' && req.user && req.user.role === 'admin') {
     const p0 = _authzPath(req); // #1173c/#1173d: el path que RUTEA Express, no el texto de la URL
@@ -7092,6 +7085,13 @@ const adminMiddleware = (req, res, next) => {
   }
   next();
 };
+// #1173d (seguridad): las listas `OWNER_ONLY_MUTATIONS` / `STAFF_DENY_MUTATIONS` se comparan contra el path que Express usó para RUTEAR (`baseUrl + path`, ya parseado),
+// no contra el texto crudo de `originalUrl`: con una URL absoluta (`POST http://h/api/admin/cbu`) o una barra invertida + `#`
+// (`/api/admin\cbu#x`) el texto no coincidía con la regla pero Express atendía la ruta igual (medido: 81 combinaciones ruta × rol).
+// Se normaliza `\` → `/` y se quitan las barras del final (#995). No volver a leer `originalUrl` para un candado.
+function _authzPath(req) {
+  return String((req.baseUrl || '') + (req.path || '')).replace(/\\/g, '/').replace(/\/+$/, '');
+}
 
 const depositorMiddleware = (req, res, next) => {
   // 'comunidad' funciona como un depositor (mismas funciones de carga) + ve la sección Comunidad. 'cajero' (#1126) = depositor + withdrawer.
