@@ -2487,8 +2487,9 @@ que entra ahí se acredita a mano. Sin DNI, DNI fuera de rango o `cbuMode:'norma
   `normalizeConfig`, roles por lista de permitidos (`ROLES_VIEW` admin / depositor / withdrawer / cajero; `ROLES_MODE` admin / depositor / cajero;
   admin general para todo lo demás).
 - `server.js`, bloque `// ===== #242 CBU POR DNI` … `// ===== fin #242 CBU POR DNI =====` (los tests lo recortan por esos comentarios).
-- `User`: 16 campos `select:false` SIN default (`dni*`, `cbuMode*`). `BankMovement.fromCUITSource` (marca `coelsa:<cuit>` de Finpro).
-  `Comprobante.bankMatchStatus:'special_cbu'`.
+- `User`: 19 campos `select:false` SIN default (`dni*`, `cbuMode*` y, desde #1177, `cbuShown*`). `BankMovement.fromCUITSource` (marca
+  `coelsa:<cuit>` de Finpro). `Comprobante.bankMatchStatus:'special_cbu'` (+ `dniCbuAcct` / `dniCbuCbu`, #1177). `Transaction` índice parcial
+  `dniCbuAcct_ts` (#1177).
 
 **Llave (distinto del origen: acá no hay `featureFlags`).** `Config['dniCbu'].enabled`. `_dniCbuKeyOn()` = lectura estricta con memoria de 30 s por
 instancia (si la base no contesta conserva lo último; sin lectura previa = apagado). `_dniCbuActive()` = llave + config completa. Rutas:
@@ -2496,7 +2497,7 @@ instancia (si la base no contesta conserva lo último; sin lectura previa = apag
 FEATURE_OFF porque la tarjeta ES la llave), y con corte FEATURE_OFF: `GET …/user/:userId`, `POST …/user/:userId/mode`, `POST …/user/:userId/dni`,
 `POST …/backfill`.
 
-**Qué CBU ve el cliente.** Un solo punto: `_cbuForUser(userId)` → `{ cbu, special, why }`. Lo usan `GET /api/config/cbu`, `POST /api/cbu/request`,
+**Qué CBU ve el cliente.** Un solo punto: `_cbuForUser(userId)` → `{ cbu, special, why, acctKey }`. Lo usan `GET /api/config/cbu`, `POST /api/cbu/request`,
 `POST /api/admin/send-cbu` y `POST /api/messages/welcome`. Cualquier falla ⇒ el CBU de todos. La respuesta al cliente no lleva marca ni DNI.
 
 **De dónde sale el DNI.**
@@ -2516,6 +2517,26 @@ con nota al cajero (`_DNI_CBU_HAND`: un solo camino, confirmarlo ahí). Al confi
 `Config['dniCbu']` (`_dniCbuReviewAccount`, #1173c; el comprobante puede mostrar alias o CBU recortado) — la cuenta especial tiene que estar en
 Cierres → Cuentas del cierre (la tarjeta avisa si no). El diagnóstico del soporte (`_supportReceiptDiagnose`) lo trata como revisión manual.
 
+**Hasta 3 cuentas especiales con tope y rotación (#1177, réplica #244).** `Config['dniCbu'].accounts[]` (hasta 3, clave fija por FILA del panel
+`s1`–`s3` — una fila vacía en el medio no corre a la de abajo; `cbu`, `alias`, `titular`, `banco`, `limitDay` / `limitMonth` en pesos o null,
+`paused`) + `onAllFull` (`normal` = todas llenas ⇒ esos clientes ven el CBU de todos, `why:'full'`; `restart` = otra vuelta: tope DIARIO × vuelta,
+el MENSUAL es duro). Lo guardado con la forma vieja (una sola cuenta arriba) se lee como `s1` sin topes; el valor nuevo repite arriba (`cbu`,
+`alias`, …) la 1ª cuenta SIN pausar (lo que lee un server viejo; también `loadDniCbuNewState()` solo mira `active`). `dniCbu.pickAccount(cfg, usage)`
+elige SIN estado la primera sin pausar que no llegó al tope; `_cbuForUser` la muestra y la anota en `User.cbuShownKey` / `cbuShownCbu` /
+`cbuShownAt` (select:false, sin esperar, condicional). **Lo cargado:** `_dniCbuDepositAcct(user, null, null, { reviewId })` en
+`_agentDepositHandler` (la ÚNICA carga a mano: la usan `/api/admin/deposit`, el Confirmar de "Cargas pendientes" y la carga de prueba), ANTES del
+`Transaction.create`, marca `metadata.dniCbuAcct` + `dniCbuCbu`. Acá la carga a mano no declara origen (pregunta "¿En qué cuenta entró la
+plata?", que de fábrica dice principal) ⇒ origen null. A qué cuenta, siempre por CBU: el comprobante confirmado si es `special_cbu` (aunque tenga
+más de 24 h) > el comprobante especial reciente (24 h) del cliente > la última cuenta mostrada (solo si le corresponde el especial) > la primera.
+NO marca: el comprobante confirmado vinculado a una transferencia del banco con API (`matchedMovementId`), staff, llave apagada. Después del
+create: `_dniCbuUsageTouch()` y, si `hgcashConsumeOnManualDeposit` consumió una transferencia hgcash pendiente (la plata entró por el banco con
+API), `_dniCbuUntagDeposit(txId)` le saca la marca (`metadata.dniCbuSkip:'hgcash'`). `_dniCbuUsage` agrega hoy / mes ARGENTINO
+(`dniCbu.artBounds`) las marcadas `type:'deposit'`, sin `failed` / `cancelled` y sin `metadata.movementId` (índice parcial `dniCbuAcct_ts`);
+`usageForCfg` las asigna a cada cuenta por su CBU (cambiar el CBU de una fila arranca de cero). Memoria 20 s (con generación), una lectura a la
+vez, 5 s sin reintentar tras un fallo; sin lectura ⇒ la primera cuenta. **Cierre:** `_dniCbuReviewAccount(c)` usa el CBU anotado en el comprobante
+(`Comprobante.dniCbuCbu`) y, para los de antes, la cuenta que muestra su destino; si no, la 1ª sin pausar. Cada cuenta especial tiene que estar
+en Cierres → Cuentas del cierre (la tarjeta dice cuál falta). Despliegue por tandas: no tocar la tarjeta mientras convivan instancias viejas.
+
 **Sin la lista automática no se aprende (#242c / #242d).** `_dniCbuOwn(cfg).autoOk === false` (todavía no se pudo leer del banco qué documentos
 son NUESTROS) ⇒ ni el comprobante ni el banco aprenden (`skip:'own_unknown'`) y la recorrida da 503 `OWN_UNKNOWN` sin avanzar. `_dniCbuOwnAuto`
 hace una sola lectura compartida por instancia (`_dniCbuOwnAutoRead`: nunca tira; reintenta al minuto; `failSince` = primer fallo de la racha).
@@ -2532,7 +2553,11 @@ recortada en `?` y `#`, #1173c).
 **Privacidad.** DNI nunca a la app, a publicistas, a webhooks salientes, a logs en claro (`maskDni`) ni a notas del chat. `StaffAudit` tapa
 `dni` / `ownDocs` (`_AUDIT_SECRET_RX`). `comunidad` y publicistas no ven cartel, distintivo ni rutas.
 
-**Panel.** Tarjeta 🪪 en 🏛️ Bancos — Configuración (`dniCbuForm`, solo admin general, guarda el dueño; la carga `loadBanksConfigSection()` — #1175, réplica #245: antes estaba en COMANDOS, que ahora solo conserva el aviso 🆕 con su estado vía `loadDniCbuNewState()`), cartel `chatDniCbuBanner` en el chat y distintivo en
+**Panel.** Tarjeta 🪪 en 🏛️ Bancos — Configuración (`dniCbuForm`, solo admin general, guarda el dueño; la carga `loadBanksConfigSection()` — #1175, réplica #245: antes estaba en COMANDOS, que ahora solo conserva el aviso 🆕 con su estado vía `loadDniCbuNewState()`), 3 filas de cuentas especiales con lo cargado hoy / mes y cuál está 🟢 EN USO (#1177), cartel `chatDniCbuBanner` en el chat (dice qué cuenta especial se le mostró) y distintivo en
 Usuarios (`cbuSpecial`, lo agrega `_dniCbuDecorateUsers` solo con la función activa). Botones por `data-dc-*`, nada del cliente en un `onclick`.
+
+**Trampa (#1177):** un flujo NUEVO de carga a mano que pueda recibir plata de una cuenta especial tiene que pasar por `_agentDepositHandler` o
+marcar su Transaction con `_dniCbuDepositAcct` (si no, esa plata no cuenta para el tope y la rotación se queda corta). La marca solo vale SIN
+`metadata.movementId`. La clave de cuenta es la fila del panel: no reordenar las filas en el código.
 
 **Test:** `node scripts/test-dni-cbu.js`.

@@ -73,6 +73,8 @@ const comprobanteSchema = new mongoose.Schema({
     default: 'none',
     index: true
   },
+  dniCbuAcct: { type: String }, // #1177 (réplica #244): a cuál cuenta ESPECIAL fue ('s1'…'s3'); solo con bankMatchStatus 'special_cbu' (sin default)
+  dniCbuCbu: { type: String },  // #1177: el CBU de esa cuenta (manda sobre la clave: las filas del panel se pueden reordenar)
   matchedMovementId: { type: String, default: null }, // movementId de BankMovement matcheado
   autoCharged: { type: Boolean, default: false },
 

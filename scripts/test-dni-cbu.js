@@ -376,7 +376,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
   // =====================================================================================================================
   const block = between(srv, '// ===== #242 CBU POR DNI', '// ===== fin #242 CBU POR DNI =====');
   t('server: el bloque existe y está delimitado', block.length > 5000);
-  const HIDDEN = ['dni', 'dniSource', 'dniAt', 'dniRef', 'dniPrev', 'dniPrevSource', 'dniPrevAt', 'dniOther', 'dniOtherSource', 'dniOtherRef', 'dniOtherAt', 'dniOtherCount', 'dniSharedSeen', 'cbuMode', 'cbuModeBy', 'cbuModeAt'];
+  const HIDDEN = ['dni', 'dniSource', 'dniAt', 'dniRef', 'dniPrev', 'dniPrevSource', 'dniPrevAt', 'dniOther', 'dniOtherSource', 'dniOtherRef', 'dniOtherAt', 'dniOtherCount', 'dniSharedSeen', 'cbuMode', 'cbuModeBy', 'cbuModeAt', 'cbuShownKey', 'cbuShownCbu', 'cbuShownAt'];
   function mkWorld(o) {
     const W = Object.assign({ flag: true, cfgs: {}, users: [], movs: [], notes: [], logs: [], reads: { user: 0, cfg: [] }, writes: [], lookups: [], fp: [], hg: [], counts: [], aggs: 0, ownAgg: { Inbound: [], Outbound: [] } }, o || {});
     // Modelo User con `select:false` de verdad: un campo oculto solo sale si la consulta lo pide con "+campo".
@@ -418,11 +418,16 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
       findOne: (f) => q(() => { W.compReads = (W.compReads || 0) + 1; return W.comps.find((c) => MM.matches(c, f)) || null; }),
       find: (f) => q(() => { W.compReads = (W.compReads || 0) + 1; return W.comps.filter((c) => MM.matches(c, f)); })
     };
+    // #1177 (réplica #244): cargas manuales a las cuentas especiales (lo que suma el tope), con el $match / $group REALES por mini-mongo
+    const Transaction = {
+      aggregate: (pipe) => ({ option: async (opt) => { W.txAggs = (W.txAggs || 0) + 1; W.txAggPipe = pipe; W.txAggOpt = opt; if (W.txDown) throw new Error('operation exceeded time limit'); return MM.runPipeline(W.txs || [], pipe); } }),
+      updateOne: async (f, upd) => { W.writes.push(['tx', f, upd]); const x = (W.txs || []).find((d) => MM.matches(d, f)); if (!x) return { matchedCount: 0, modifiedCount: 0 }; for (const k of Object.keys(upd.$unset || {})) delete x.metadata[k.replace(/^metadata\./, '')]; for (const [k, v] of Object.entries(upd.$set || {})) x.metadata[k.replace(/^metadata\./, '')] = v; return { matchedCount: 1, modifiedCount: 1 }; }
+    };
     const setConfig = async (k, v) => { W.writes.push(['setConfig', k]); if (W.saveFails) return false; W.cfgs[k] = JSON.parse(JSON.stringify(v)); return true; };
     const routes = {};
     const app = { get: (p2, ...h) => { routes['GET ' + p2] = h; }, post: (p2, ...h) => { routes['POST ' + p2] = h; } };
     const deps = {
-      app, _cfgStrict, Comprobante, _bankAccountForCbu: async (cbu) => { W.acctAsked = (W.acctAsked || []).concat([cbu]); return W.bankAcct ? W.bankAcct(cbu) : ((!W.noAcct && String(cbu).replace(/\D/g, '') === CBU_SP) ? 'acc-especial' : 'main'); } /* por defecto la cuenta especial ESTÁ en Cuentas del cierre; `noAcct` = no está */, _isPanelOwner: (req) => !!(req && req.user && req.user.role === 'admin' && req.user.owner !== false), dniCbu: W.svc || D, getConfig, setConfig, User, BankMovement, Config,
+      app, _cfgStrict, Comprobante, _bankAccountForCbu: async (cbu) => { W.acctAsked = (W.acctAsked || []).concat([cbu]); return W.bankAcct ? W.bankAcct(cbu) : ((!W.noAcct && String(cbu).replace(/\D/g, '') === CBU_SP) ? 'acc-especial' : 'main'); } /* por defecto la cuenta especial ESTÁ en Cuentas del cierre; `noAcct` = no está */, _isPanelOwner: (req) => !!(req && req.user && req.user.role === 'admin' && req.user.owner !== false), dniCbu: W.svc || D, getConfig, setConfig, User, BankMovement, Config, Transaction,
       logger: { info: (m) => W.logs.push(m), warn: (m) => W.logs.push(m), error: (m) => W.logs.push(m), debug() {} },
       _emitAdminOnlyChatNote: async (uid, un, txt) => { W.notes.push([uid, un, txt]); },
       _fpList: () => W.fp, _fpCuitOf: (a) => a.cuit || null, _fpHolderOf: (a) => a.titular || null, _fpAccountCvus: (a) => [a.fromCvu].filter(Boolean), _hgAccounts: W.hg, _digits: (s) => String(s || '').replace(/\D/g, ''),
@@ -434,7 +439,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     // reloj propio (solo si el caso lo pide): para probar la memoria y el reintento de `_dniCbuOwnAuto` sin esperar
     if (W.clock) { const RD = Date; deps.Date = class extends RD { constructor(...a) { if (a.length) super(...a); else super(W.clock.t); } static now() { return W.clock.t; } }; }
     const names = Object.keys(deps);
-    const X = new Function(...names, (W.src || block) + '\nreturn { _dniCbuActive, _dniCbuKeyOn, _dniCbuKeyOnFresh, _dniCbuReviewAccount, _dniCbuAutoLinked, _cbuForUser, _dniCbuApply, _dniCbuLearnFromMovement, _dniCbuComprobanteDest, _dniCbuLearnFromComprobante, _dniCbuAfterComprobante, _dniCbuComprobanteNotes, _dniCbuDecorateUsers, _dniCbuOwn, _dniCbuOwnAuto, _dniCbuTaken };')(...names.map((n) => deps[n])); // eslint-disable-line no-new-func
+    const X = new Function(...names, (W.src || block) + '\nreturn { _dniCbuUsage, _dniCbuUsageTouch, _dniCbuDepositAcct, _dniCbuUntagDeposit, _dniCbuPanelState, _dniCbuActive, _dniCbuKeyOn, _dniCbuKeyOnFresh, _dniCbuReviewAccount, _dniCbuAutoLinked, _cbuForUser, _dniCbuApply, _dniCbuLearnFromMovement, _dniCbuComprobanteDest, _dniCbuLearnFromComprobante, _dniCbuAfterComprobante, _dniCbuComprobanteNotes, _dniCbuDecorateUsers, _dniCbuOwn, _dniCbuOwnAuto, _dniCbuTaken };')(...names.map((n) => deps[n])); // eslint-disable-line no-new-func
     const call = async (key, req) => {
       const res = { code: 200, body: null, headers: {}, set(k, v) { this.headers[k] = v; }, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
       const hs = routes[key]; if (!hs) throw new Error('ruta no registrada: ' + key);
@@ -506,7 +511,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
   E = base(); delete E.W.cfgs.dniCbu; r = await see('u-forced');
   t('prendido sin config guardada ⇒ normal', r.special === false);
   const cfailsB = async (a, b) => { const Z = base({ src: mut(block, a, b) }); try { return (await centralBattery(Z)).some((c) => !c); } catch (_) { return true; } };
-  t('mutación: decidir sin pedir los campos ocultos (+dni) → se nota', await cfailsB("User.findOne({ id: userId }).select('id role +dni +dniSource +cbuMode').lean();\n    if (u && u.role === 'user') why", "User.findOne({ id: userId }).select('id role').lean();\n    if (u && u.role === 'user') why"));
+  t('mutación: decidir sin pedir los campos ocultos (+dni) → se nota', await cfailsB("u = await User.findOne({ id: userId }).select('id role +dni +dniSource +cbuMode +cbuShownKey +cbuShownCbu').lean();\n    if (u && u.role === 'user') why", "u = await User.findOne({ id: userId }).select('id role').lean();\n    if (u && u.role === 'user') why"));
   t('mutación: incluir al staff → se nota', await cfailsB("if (u && u.role === 'user') why = dniCbu.decide(u, cfg);", 'if (u) why = dniCbu.decide(u, cfg);'));
   t('mutación: aceptar un id que no es texto → se nota (consulta con objeto)', await (async () => { const Z = base({ src: mut(block, "if (!cfg || typeof userId !== 'string' || !userId) return { cbu: normal, special: false, why: null };", 'if (!cfg) return { cbu: normal, special: false, why: null };') }); const x = await Z.X._cbuForUser({ $ne: null }); return x.special === true; })());
   // PICAROJA: la llave es el `enabled` guardado. Mutación equivalente: que la llave conteste siempre "prendida" ⇒ con la llave apagada
@@ -726,10 +731,10 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     t('llave sin memoria: recién apagada, la ficha (lectura) todavía contesta por la memoria pero cambiar el MODO ⇒ 404 y no escribe', seen.code === 200 && wm.code === 404 && wm.body.code === 'FEATURE_OFF' && Z.W.writes.length === w0 && Z.W.users.find((u) => u.id === 'u-none').cbuMode === undefined);
     t('llave sin memoria: … y esa lectura fresca apaga la memoria de la instancia (la ficha ya da 404)', (await Z.call('GET /api/admin/dni-cbu/user/:userId', { user: as('depositor'), params: { userId: 'u-in' } })).code === 404 && (await Z.X._cbuForUser('u-in')).special === false);
     for (const [k, bd] of [['POST /api/admin/dni-cbu/user/:userId/dni', { dni: '45000999' }], ['POST /api/admin/dni-cbu/backfill', {}]]) {
-      Z = base({ movs: [mvIn()] }); await Z.X._cbuForUser('u-in'); Z.W.flag = false; const y = await Z.call(k, { user: as('admin'), params: { userId: 'u-none' }, body: bd });
+      Z = base({ movs: [mvIn()] }); await Z.X._dniCbuKeyOn(); Z.W.flag = false; /* #1177: se carga la llave en memoria sin _cbuForUser (que ahora anota la cuenta mostrada) */ const y = await Z.call(k, { user: as('admin'), params: { userId: 'u-none' }, body: bd });
       t('llave sin memoria: recién apagada, ' + k + ' ⇒ 404 y no escribe', y.code === 404 && Z.W.writes.length === 0 && Z.W.users.find((u) => u.id === 'u-none').dni === undefined);
     }
-    Z = base(); await Z.X._cbuForUser('u-in'); Z.W.keyDown = true; x = await Z.call('POST /api/admin/dni-cbu/user/:userId/mode', { user: as('depositor'), params: { userId: 'u-none' }, body: { mode: 'special' } });
+    Z = base(); await Z.X._dniCbuKeyOn(); Z.W.keyDown = true; x = await Z.call('POST /api/admin/dni-cbu/user/:userId/mode', { user: as('depositor'), params: { userId: 'u-none' }, body: { mode: 'special' } });
     t('llave sin memoria: si la base no deja leer la llave, lo que escribe NO sigue (503) aunque la memoria diga "prendida"', x.code === 503 && Z.W.writes.length === 0);
     for (const [mw, k, bd, who] of [['_dniCbuModeMw', 'POST /api/admin/dni-cbu/user/:userId/mode', { mode: 'special' }, 'depositor'], ['_dniCbuAdminMw', 'POST /api/admin/dni-cbu/user/:userId/dni', { dni: '45000999' }, 'admin']]) {
       const can = mw === '_dniCbuModeMw' ? 'canSetMode' : 'canAdmin';
@@ -1084,7 +1089,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     process.env.NODE_ENV = 'production'; Z = base({ src: depSrc }); const quiet = await Z.X._dniCbuTaken().then((x) => Array.isArray(x.cbus), () => false); const logged = Z.W.logs.filter((l) => /FALTA una dependencia/.test(l)).length; await Z.X._dniCbuTaken();
     if (envBefore === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = envBefore;
     t('dependencias: si falta una función del resto de server.js, fuera de producción CORTA; en producción sigue pero lo grita en el log (una vez)', thrown === true && quiet === true && logged === 1 && Z.W.logs.filter((l) => /FALTA una dependencia/.test(l)).length === 1);
-    const DEPS = ['_cfgStrict', 'Comprobante', '_isPanelOwner', '_bankAccountForCbu', 'getConfig', 'setConfig', 'User', 'BankMovement', 'Config', 'logger', '_emitAdminOnlyChatNote', '_fpList', '_fpCuitOf', '_fpHolderOf', '_fpAccountCvus', '_hgAccounts', '_digits', '_fpAccountOfMovement', '_fpActiveAccount', '_fpEnvAccount', '_fpCtx', 'finpro', 'authMiddleware', 'adminMiddleware'];
+    const DEPS = ['_cfgStrict', 'Comprobante', '_isPanelOwner', '_bankAccountForCbu', 'getConfig', 'setConfig', 'User', 'BankMovement', 'Config', 'Transaction', 'logger', '_emitAdminOnlyChatNote', '_fpList', '_fpCuitOf', '_fpHolderOf', '_fpAccountCvus', '_hgAccounts', '_digits', '_fpAccountOfMovement', '_fpActiveAccount', '_fpEnvAccount', '_fpCtx', 'finpro', 'authMiddleware', 'adminMiddleware'];
     const rest = srv.replace(block, '');
     t('dependencias: todo lo que el bloque usa de server.js existe en ESTE repo (lista de la guía de réplica)', DEPS.every((d) => new RegExp('(^|\\n)\\s*(async function|function|const|let|var) ' + d.replace(/\$/g, '\\$') + '\\b|\\b' + d + '\\b[^\\n]*= require\\(|\\{[^}\\n]*\\b' + d + '\\b[^}\\n]*\\} = require\\(|\\n  ' + d + ',?\\n').test(rest)));
   }
@@ -1122,7 +1127,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
   t('privacidad: en el bloque ningún log ni nota lleva el DNI en claro (siempre maskDni)', !/\$\{\s*(u\.|plan\.|r\.)?dni\s*\}/.test(block) && !/\$\{\s*u\.dni(Other|Prev)\s*\}/.test(block));
   const um = read('src/models/User.js');
   const umBlock = between(um, '// ── #1173 CBU POR DNI', '// Bono one-time por instalar la app');
-  t('privacidad: los 16 campos nuevos de User son select:false y SIN valor por defecto', HIDDEN.every((f) => new RegExp('\\n  ' + f + ': \\{ type: (String|Date|Number), select: false \\}').test(umBlock)) && !/default/.test(umBlock.replace(/\/\/[^\n]*/g, '')));
+  t('privacidad: los 19 campos nuevos (16 del #242 + 3 del #244 / #1177) de User son select:false y SIN valor por defecto', HIDDEN.every((f) => new RegExp('\\n  ' + f + ': \\{ type: (String|Date|Number), select: false \\}').test(umBlock)) && !/default/.test(umBlock.replace(/\/\/[^\n]*/g, '')));
   t('privacidad: ninguna ruta de cliente recibe DNI ni modo (solo las /api/admin/dni-cbu/* los escriben)', (srv.match(/cbuMode: mode|\{ dni, dniSource: 'manual'/g) || []).length === 2 && !/req\.body\.(dni|cbuMode)/.test(srv.replace(block, '')));
   t('publicistas: las rutas nuevas NO están en su lista de permitidas', !/dni-cbu/.test(between(srv, 'const PUBLISHER_ADMIN_ALLOWED_PATHS = [', '];')));
   t('TDZ: las rutas nuevas están después de authMiddleware', srv.indexOf('// ===== #242 CBU POR DNI') > srv.indexOf('const authMiddleware = async'));
@@ -1258,7 +1263,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     const bfm = await runBf(mut(admBlock, "if (failed) { if (st)", "if (false) { if (st)"));
     t('mutación (#242d panel): sin ese corte el "Listo" tapa el error → se nota', bfm.toasts.some((x) => /^Listo/.test(x[0])));
   }
-  t('panel: versión del SW del panel v335', /CACHE_VERSION = 'v335'/.test(read('public/admin-sw.js')));
+  t('panel: versión del SW del panel v336', /CACHE_VERSION = 'v336'/.test(read('public/admin-sw.js')));
   // #1176 (owner 2026-12-15): TODO lo de BANCO / CBU en 🏛️ Bancos — Configuración (CBU que ve el cliente, hgcash, reenvío, movimientos, banco con fallas).
   {
     const iBanks = html.indexOf('<section id="banksConfigSection"'), iCmd = html.indexOf('<section id="commandsSection"');
@@ -1290,6 +1295,208 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     t('#1175: ningún texto manda a COMANDOS para el CBU por DNI', !/COMANDOS → 🪪 CBU por DNI/.test(read('server.js')) && /apagado \(🏛️ Bancos — Configuración → 🪪 CBU por DNI\)/.test(read('server.js')));
   }
   t('PWA: no se tocó (sigue en v758 y no conoce el DNI ni el modo en NINGÚN archivo de la app)', /CACHE_VERSION = 'v758'/.test(read('public/firebase-messaging-sw.js')) && !/dniCbu|cbuMode|cbuSpecial|dni-cbu/.test(fs.readdirSync(path.join(root, 'public', 'js')).filter((x) => x.endsWith('.js')).map((x) => read('public/js/' + x)).join('\n') + read('public/index.html') + read('public/firebase-messaging-sw.js')));
+  // =====================================================================================================================
+  // 11) #1177 (réplica #244) — HASTA 3 CUENTAS ESPECIALES con tope diario / mensual y rotación
+  // =====================================================================================================================
+  {
+    const CBU_S2 = mkCbu('0110599', '4000000123456'), CBU_S3 = mkCbu('0720001', '8800000777771');
+    const acc = (o) => Object.assign({ titular: 'TIT', banco: 'B' }, o);
+    const good3 = { enabled: true, desde: '40000000', hasta: '60000000', onAllFull: 'normal', accounts: [acc({ cbu: CBU_SP, alias: 'cuenta.especial', limitDay: '3.000.000' }), acc({ cbu: CBU_S2, limitDay: 1000, limitMonth: '20000' }), acc({ cbu: CBU_S3, alias: 'tercera.cta' })] };
+    let p = D.parseConfig(good3);
+    t('#1177 config: 3 cuentas con claves s1..s3, topes leídos ("3.000.000" = 3000000), sin tope = null, y la 1ª repetida arriba', p.ok && p.value.accounts.map((a) => a.key).join() === 's1,s2,s3' && p.value.accounts[0].limitDay === 3000000 && p.value.accounts[0].limitMonth === null && p.value.accounts[1].limitMonth === 20000 && p.value.cbu === CBU_SP && p.value.onAllFull === 'normal');
+    p = D.parseConfig(Object.assign({}, good3, { accounts: [acc({ cbu: CBU_SP }), { cbu: '', titular: '', banco: '', alias: '' }, acc({ cbu: CBU_S3 })] }));
+    t('#1177 config: una fila vacía en el medio NO corre la clave de la de abajo (la fila 3 sigue siendo s3)', p.ok && p.value.accounts.map((a) => a.key).join() === 's1,s3');
+    all('#1177 config: rechazos', [
+      !D.parseConfig(Object.assign({}, good3, { accounts: [acc({ cbu: CBU_SP }), acc({ cbu: CBU_SP })] })).ok,                                  // mismo CBU dos veces
+      !D.parseConfig(Object.assign({}, good3, { accounts: [acc({ cbu: CBU_SP, alias: 'mismo.alias' }), acc({ cbu: CBU_S2, alias: 'Mismo.Alias' })] })).ok,
+      !D.parseConfig(Object.assign({}, good3, { accounts: [acc({ cbu: CBU_SP, limitDay: 'abc' })] })).ok,
+      !D.parseConfig(Object.assign({}, good3, { accounts: [acc({ cbu: CBU_SP, limitDay: -5 })] })).ok,
+      !D.parseConfig(Object.assign({}, good3, { accounts: [acc({ cbu: CBU_SP, limitMonth: 1.5 })] })).ok,
+      !D.parseConfig(Object.assign({}, good3, { accounts: [acc({ cbu: CBU_SP, paused: true })] })).ok,                                          // todas pausadas y activado
+      !D.parseConfig(Object.assign({}, good3, { onAllFull: 'otra' })).ok,
+      !D.parseConfig(Object.assign({}, good3, { accounts: [acc({ cbu: CBU_SP }), acc({ cbu: CBU_S2 }), acc({ cbu: CBU_S3 }), acc({ cbu: CBU_HG })] })).ok, // 4 cuentas
+      !D.parseConfig(Object.assign({}, good3, { accounts: [acc({ cbu: CBU_SP }), acc({ cbu: CBU_S2, titular: '' })] })).ok,                     // sin titular
+      !D.parseConfig(Object.assign({}, good3, { accounts: [acc({ cbu: CBU_SP }), acc({ cbu: CBU_ALL })] }), { taken: [CBU_ALL] }).ok,             // una es el CBU de todos
+      !D.parseConfig(Object.assign({}, good3, { accounts: 'x' })).ok,
+      !D.parseConfig(Object.assign({}, good3, { accounts: [acc({ cbu: CBU_SP, paused: 'si' })] })).ok
+    ]);
+    t('#1177 config: pausar una (no todas) se puede, y lo que queda ARRIBA es la 1ª sin pausar (lo que lee un server viejo)', (() => { const q = D.parseConfig(Object.assign({}, good3, { accounts: [acc({ cbu: CBU_SP, paused: true }), acc({ cbu: CBU_S2 })] })); return q.ok && q.value.cbu === CBU_S2; })());
+    all('#1177 (auditoría L1 del origen): tope — puntos solo de miles; decimales rechazados', [D.parseLimit('3.000.000') === 3000000, D.parseLimit('3000000') === 3000000, D.parseLimit('$ 500') === 500, Number.isNaN(D.parseLimit('3000000.00')), Number.isNaN(D.parseLimit('1.5')), Number.isNaN(D.parseLimit('30.00')), D.parseLimit('') === null, D.parseLimit(0) === null]);
+    t('#1177 (auditoría L7 del origen): una fila sin CBU ni alias es vacía (titular / tope sueltos se ignoran; así se saca una cuenta)', (() => { const q = D.parseConfig(Object.assign({}, good3, { accounts: [acc({ cbu: CBU_SP }), acc({ cbu: '', limitDay: 5 })] })); return q.ok && q.value.accounts.length === 1; })());
+    t('#1177 config: forma vieja apagada con titular y sin CBU se sigue pudiendo guardar', D.parseConfig({ enabled: false, titular: 'X' }).ok);
+
+    const C = D.normalizeConfig(D.parseConfig(good3).value);
+    t('#1177 lectura: cuentas y "al tope"; lo de arriba = la 1ª sin pausar', C.active && C.accounts.length === 3 && C.onAllFull === 'normal' && C.cbu === CBU_SP);
+    const Cp = D.normalizeConfig(Object.assign({}, D.parseConfig(good3).value, { accounts: D.parseConfig(good3).value.accounts.map((a, i) => Object.assign({}, a, { paused: i === 0 })) }));
+    t('#1177 lectura: con la 1ª pausada, lo de arriba es la 2ª (y la 1ª sigue en la lista)', Cp.cbu === CBU_S2 && Cp.accounts.length === 3);
+    const Cl = D.normalizeConfig({ enabled: true, desde: 40000000, hasta: 60000000, cbu: CBU_SP, titular: 'T', banco: 'B' });
+    t('#1177 lectura: lo guardado con la forma vieja (#1173) es la cuenta s1, sin topes', Cl.active && Cl.accounts.length === 1 && Cl.accounts[0].key === 's1' && Cl.accounts[0].limitDay === null);
+    t('#1177 lectura: una cuenta rota se descarta y todas pausadas ⇒ no activa', D.normalizeConfig(Object.assign({}, D.parseConfig(good3).value, { accounts: [{ key: 's1', cbu: '1', titular: 'T', banco: 'B' }] })).active === false && D.normalizeConfig(Object.assign({}, D.parseConfig(good3).value, { accounts: D.parseConfig(good3).value.accounts.map((a) => Object.assign({}, a, { paused: true })) })).active === false);
+
+    // rotación (sin estado)
+    const U = (day, month) => ({ day: day || {}, month: month || {} });
+    all('#1177 rotación: cuál se muestra', [
+      D.pickAccount(C, U()).acct.key === 's1',
+      D.pickAccount(C, U({ s1: 2999999 })).acct.key === 's1',
+      D.pickAccount(C, U({ s1: 3000000 })).acct.key === 's2',                         // llegó al tope diario ⇒ la siguiente
+      D.pickAccount(C, U({ s1: 3000000 }, { s2: 20000 })).acct.key === 's3',          // la 2ª llegó al tope MENSUAL
+      D.pickAccount(C, U({ s1: 3000000, s2: 1000, s3: 1e9 })).acct.key === 's3',      // la 3ª no tiene tope: nunca se llena
+      D.pickAccount(C, null).acct.key === 's1' && D.pickAccount(C, null).unknown === true, // sin lectura ⇒ la primera
+      D.pickAccount(Cp, U()).acct.key === 's2'                                        // pausada: se saltea
+    ]);
+    const C2 = D.normalizeConfig(Object.assign({}, D.parseConfig(good3).value, { accounts: D.parseConfig(good3).value.accounts.slice(0, 2) }));
+    let pk = D.pickAccount(C2, U({ s1: 3000000, s2: 1000 }));
+    t('#1177 todas al tope + "CBU de todos" ⇒ ninguna (full)', pk.acct === null && pk.full === true);
+    const C2r = Object.assign({}, C2, { onAllFull: 'restart' });
+    pk = D.pickAccount(C2r, U({ s1: 3000000, s2: 1000 }));
+    t('#1177 todas al tope + "otra vuelta" ⇒ vuelve la 1ª en la vuelta 2', pk.acct.key === 's1' && pk.lap === 2);
+    pk = D.pickAccount(C2r, U({ s1: 6000000, s2: 1500 }));
+    t('#1177 vuelta 2: la 1ª llena otra vez ⇒ la 2ª (que todavía no completó su 2º tope)', pk.acct.key === 's2' && pk.lap === 2);
+    pk = D.pickAccount(C2r, U({ s1: 3000000, s2: 1000 }, { s2: 20000 }));
+    t('#1177 (auditoría M2 del origen): con "otra vuelta", una cuenta con el MES lleno no vuelve (va la que tiene mes libre)', pk.acct.key === 's1' && pk.lap === 2);
+    const C2m = Object.assign({}, C2r, { accounts: C2r.accounts.map((a) => Object.assign({}, a, { limitMonth: 1000 })) });
+    pk = D.pickAccount(C2m, U({ s1: 3000000, s2: 1000 }, { s1: 1000, s2: 1000 }));
+    t('#1177 (auditoría M2 del origen): todas con el MES lleno ⇒ ninguna aunque esté elegido "otra vuelta" (monthFull)', pk.acct === null && pk.full === true && pk.monthFull === true);
+    t('mutación (M2): multiplicar el mensual por la vuelta → se nota', loadSvc(mut(svcSrc, "  const cand = usable.filter((a) => !monthFull(a, usage));", "  const cand = usable;")).pickAccount(C2m, U({ s1: 3000000, s2: 1000 }, { s1: 1000, s2: 1000 })).acct !== null);
+    t('mutación: rotación que no saltea las pausadas → se nota', loadSvc(mut(svcSrc, "filter((a) => a && a.cbu && !a.paused)", "filter((a) => a && a.cbu)")).pickAccount(Cp, U()).acct.key === 's1');
+    t('mutación: rotación que ignora el tope mensual → se nota', loadSvc(mut(svcSrc, "  return a.limitMonth != null && month >= a.limitMonth;", '  return false;')).pickAccount(C, U({ s1: 3000000 }, { s2: 20000 })).acct.key === 's2');
+
+    // a qué cuenta cuenta una carga (reglas puras; acá el server pasa origen null)
+    const at = (o) => D.attributeDeposit(Object.assign({ cfg: C, origin: null, special: true, shownKey: 's2' }, o));
+    all('#1177 a qué cuenta va una carga manual', [
+      at() === 's2',
+      at({ movementId: 'm1' }) === null,                       // vinculada a una transferencia de un banco con API
+      at({ origin: 'hgcash' }) === null,
+      at({ compKey: 's3' }) === 's3',                           // el comprobante manda
+      at({ special: false }) === null,                          // no le corresponde el especial y no mandó comprobante al especial
+      at({ special: false, compKey: 's1' }) === 's1',           // pero si mandó comprobante a una especial, cuenta
+      at({ shownKey: null }) === 's1' && at({ shownKey: 's9' }) === 's1',
+      at({ compKey: 's9' }) === 's2',                           // comprobante a una cuenta que ya no existe: no vale
+      D.attributeDeposit({ cfg: Object.assign({}, C, { active: false }), origin: null, special: true }) === null
+    ]);
+    t('mutación: contar las cargas vinculadas a un banco con API → se nota', loadSvc(mut(svcSrc, '  if (x.movementId) return null;\n', '')).attributeDeposit({ cfg: C, origin: null, special: true, shownKey: 's1', movementId: 'm' }) === 's1');
+    const raw = { day: { ['s1|' + CBU_SP]: 100, 's1|': 5, ['s1|' + CBU_HG]: 999, ['s2|' + CBU_S2]: 7 }, month: { ['s1|' + CBU_SP]: 300 }, nDay: {} };
+    const uf = D.usageForCfg(raw, C);
+    t('#1177 lo cargado: por CBU — si a la fila se le cambió el CBU arranca de cero (lo del CBU viejo no cuenta)', uf.day.s1 === 105 && uf.day.s2 === 7 && uf.day.s3 === 0 && uf.month.s1 === 300 && D.usageForCfg(null, C) === null);
+    const Csw = D.normalizeConfig(Object.assign({}, D.parseConfig(good3).value, { accounts: [Object.assign({}, D.parseConfig(good3).value.accounts[1], { key: 's1' }), Object.assign({}, D.parseConfig(good3).value.accounts[0], { key: 's2' })] }));
+    const usw = D.usageForCfg({ day: { ['s1|' + CBU_SP]: 2900, ['s2|' + CBU_S2]: 7 }, month: {}, nDay: {} }, Csw);
+    t('#1177 (auditoría M1 del origen): reordenar las filas NO pierde lo cargado — sigue a la cuenta por su CBU', usw.day.s2 === 2900 && usw.day.s1 === 7);
+    t('#1177 (auditoría M1 del origen): la carga va a la cuenta por el CBU mostrado / del comprobante, aunque haya cambiado de fila', D.attributeDeposit({ cfg: Csw, origin: null, special: true, shownKey: 's1', shownCbu: CBU_SP }) === 's2' && D.attributeDeposit({ cfg: Csw, origin: null, special: false, compKey: 's1', compCbu: CBU_SP }) === 's2' && D.attributeDeposit({ cfg: Csw, origin: null, special: true, shownKey: 's1', shownCbu: CBU_HG }) === 's1');
+    t('mutación (M1): sumar por la clave de la fila → se nota', loadSvc(mut(svcSrc, "if (c && c === a.cbu) v += Number(src[id]) || 0;", "if (id.startsWith(a.key + '|') && c) v += Number(src[id]) || 0;")).usageForCfg({ day: { ['s1|' + CBU_SP]: 2900 }, month: {}, nDay: {} }, Csw).day.s1 === 2900);
+    t('#1177 comprobante: reconoce cualquiera de las 3 cuentas (CBU recortado o alias) y dice cuál', D.destSpecialAccount('...' + CBU_S2.slice(-8), C).key === 's2' && D.destSpecialAccount('Tercera.Cta', C).key === 's3' && D.destSpecialAccount(CBU_SP, C).key === 's1' && D.destSpecialAccount(CBU_ALL, C) === null && D.destIsSpecial('tercera.cta', C) === 'alias tercera.cta');
+    t('#1177 comprobante: una cuenta PAUSADA sigue siendo nuestra (lo que llega ahí también va al especial)', D.destSpecialAccount(CBU_SP, Cp).key === 's1');
+    const ab = D.artBounds(Date.UTC(2026, 11, 15, 2, 0)); // 14/12 23:00 en Argentina
+    t('#1177 día y mes en hora ARGENTINA (las 23 h del 14 todavía son el 14)', ab.dayKey === '2026-12-14' && ab.dayStart.toISOString() === '2026-12-14T03:00:00.000Z' && ab.monthStart.toISOString() === '2026-12-01T03:00:00.000Z');
+
+    // ---- bloque del server con dobles
+    const cfg3 = () => JSON.parse(JSON.stringify(D.parseConfig(Object.assign({}, good3, { accounts: [acc({ cbu: CBU_SP, alias: 'cuenta.especial', limitDay: 1000 }), acc({ cbu: CBU_S2, limitDay: 500 })] })).value));
+    const now = Date.now();
+    const tx = (k, amount, o) => Object.assign({ id: 'tx-' + Math.random().toString(36).slice(2), type: 'deposit', amount, timestamp: new Date(now - 60000), metadata: { dniCbuAcct: k, dniCbuCbu: k === 's1' ? CBU_SP : CBU_S2 } }, o || {});
+    const mk3 = (o) => { const Z = base(o); Z.W.cfgs.dniCbu = Object.assign(cfg3(), (o && o.cfgPatch) || {}); return Z; };
+    let Z = mk3();
+    let x = await Z.X._cbuForUser('u-in');
+    t('#1177 server: sin cargas ⇒ la cuenta 1, y se anota en el cliente cuál se le mostró', x.special === true && x.cbu.number === CBU_SP && x.acctKey === 's1' && await new Promise((r) => setTimeout(r, 5)).then(() => Z.W.users.find((u) => u.id === 'u-in').cbuShownKey === 's1' && Z.W.users.find((u) => u.id === 'u-in').cbuShownCbu === CBU_SP));
+    Z = mk3({ txs: [tx('s1', 600), tx('s1', 400)] });
+    x = await Z.X._cbuForUser('u-in');
+    t('#1177 server: la cuenta 1 llegó a su tope diario ⇒ la 2', x.special === true && x.cbu.number === CBU_S2 && x.acctKey === 's2');
+    t('#1177 server: la consulta de lo cargado tiene tope de tiempo y deja afuera lo anulado / fallido / vinculado a un banco con API', Z.W.txAggOpt && Z.W.txAggOpt.maxTimeMS === 8000 && JSON.stringify(Z.W.txAggPipe[0].$match.status) === JSON.stringify({ $nin: ['failed', 'cancelled'] }) && Z.W.txAggPipe[0].$match['metadata.movementId'] === null);
+    Z = mk3({ txs: [tx('s1', 600), tx('s1', 400, { metadata: { dniCbuAcct: 's1', dniCbuCbu: CBU_SP, movementId: 'mv1' } })] });
+    t('#1177 server: una carga vinculada a una transferencia del banco con API NO cuenta', (await Z.X._cbuForUser('u-in')).acctKey === 's1');
+    Z = mk3({ txs: [tx('s1', 600), tx('s1', 400, { status: 'cancelled' })] });
+    t('#1177 server (PICAROJA): una carga ANULADA (cancelled) no cuenta', (await Z.X._cbuForUser('u-in')).acctKey === 's1');
+    Z = mk3({ txs: [tx('s1', 1000, { timestamp: new Date(D.artBounds(now).dayStart.getTime() - 3600000) })] });
+    t('#1177 server: lo de AYER no cuenta para el tope diario (sí para el mensual)', D.artBounds(now).dayStart.getDate() === 1 || (await Z.X._cbuForUser('u-in')).acctKey === 's1');
+    Z = mk3({ txs: [tx('s1', 1000), tx('s2', 500)] });
+    x = await Z.X._cbuForUser('u-in');
+    t('#1177 server: todas al tope + "CBU de todos" ⇒ ve el CBU de todos (why full)', x.special === false && JSON.stringify(x.cbu) === JSON.stringify(NORMAL) && x.why === 'full');
+    Z = mk3({ txs: [tx('s1', 1000), tx('s2', 500)], cfgPatch: { onAllFull: 'restart' } });
+    x = await Z.X._cbuForUser('u-in');
+    t('#1177 server: todas al tope + "otra vuelta" ⇒ vuelve la cuenta 1', x.special === true && x.acctKey === 's1');
+    Z = mk3({ txs: [tx('s1', 1000)], txDown: true });
+    x = await Z.X._cbuForUser('u-in');
+    t('#1177 server: si no se puede leer lo cargado ⇒ la primera cuenta (sigue separando a esos clientes), nunca error', x.special === true && x.acctKey === 's1');
+    Z = mk3({ txs: [tx('s1', 1000)], txDown: true }); await Z.X._cbuForUser('u-in'); await Z.X._cbuForUser('u-in'); await Z.X._cbuForUser('u-in');
+    t('#1177 (auditoría L5 del origen): tras un fallo de lectura no se vuelve a consultar la base por 5 s (una sola consulta)', Z.W.txAggs === 1);
+    Z = mk3({ txs: [tx('s1', 600)] }); await Z.X._cbuForUser('u-in'); Z.W.txs.push(tx('s1', 400));
+    t('#1177: con la memoria vigente no relee (20 s)…', (await Z.X._cbuForUser('u-in')).acctKey === 's1' && Z.W.txAggs === 1);
+    Z.X._dniCbuUsageTouch();
+    t('#1177 …y tras marcar una carga relee y rota', (await Z.X._cbuForUser('u-in')).acctKey === 's2' && Z.W.txAggs === 2);
+    Z = mk3({ txs: [tx('s1', 1000)] }); Z.W.cfgs.dniCbu.accounts[0].cbu = CBU_S3;
+    t('#1177 server: a la fila 1 se le cambió el CBU ⇒ lo cargado en el CBU viejo no cuenta (se muestra la nueva)', (await Z.X._cbuForUser('u-in')).cbu.number === CBU_S3);
+    Z = mk3();
+    t('#1177 server: fuera del rango sigue viendo el de todos (sin leer lo cargado)', (await Z.X._cbuForUser('u-out')).special === false && !Z.W.txAggs);
+    Z = mk3({ flag: false });
+    t('#1177 server: llave apagada ⇒ ni lee lo cargado ni anota nada', (await Z.X._cbuForUser('u-in')).special === false && !Z.W.txAggs && Z.W.writes.length === 0);
+
+    // carga manual: a qué cuenta va (PICAROJA: origen null; lo del banco con API sale por el comprobante confirmado)
+    Z = mk3(); Z.W.users.find((u) => u.id === 'u-in').cbuShownKey = 's2';
+    const uIn = Z.W.users.find((u) => u.id === 'u-in');
+    all('#1177 server: carga manual → cuenta especial', [
+      JSON.stringify(await Z.X._dniCbuDepositAcct(uIn, null, null)) === JSON.stringify({ key: 's2', cbu: CBU_S2 }),
+      await Z.X._dniCbuDepositAcct(uIn, 'hgcash', null) === null,
+      await Z.X._dniCbuDepositAcct(uIn, null, 'mv-1') === null,
+      await Z.X._dniCbuDepositAcct(Z.W.users.find((u) => u.id === 'u-out'), null, null) === null,
+      await Z.X._dniCbuDepositAcct(Z.W.users.find((u) => u.id === 'u-staff'), null, null) === null,
+      await Z.X._dniCbuDepositAcct(null, null, null) === null
+    ]);
+    Z = mk3({ comps: [{ id: 'cx1', userId: 'u-out', bankMatchStatus: 'special_cbu', dniCbuAcct: 's1', createdAt: new Date() }, { id: 'cx2', userId: 'u-in', bankMatchStatus: 'special_cbu', dniCbuAcct: 's1', createdAt: new Date(Date.now() - 30 * 3600000) }] });
+    Z.W.users.find((u) => u.id === 'u-in').cbuShownKey = 's2';
+    t('#1177 server: un comprobante reciente al especial manda (aunque el cliente no esté en el rango); uno de hace 30 h no', (await Z.X._dniCbuDepositAcct(Z.W.users.find((u) => u.id === 'u-out'), null, null)).key === 's1' && (await Z.X._dniCbuDepositAcct(Z.W.users.find((u) => u.id === 'u-in'), null, null)).key === 's2');
+    // PICAROJA: confirmar en "Cargas pendientes" (reviewId)
+    t('#1177 server (PICAROJA): confirmar un comprobante special_cbu ⇒ SU cuenta, aunque tenga más de 24 h', (await Z.X._dniCbuDepositAcct(Z.W.users.find((u) => u.id === 'u-in'), null, null, { reviewId: 'cx2' })).key === 's1');
+    Z.W.comps.push({ id: 'cx3', userId: 'u-in', bankMatchStatus: 'needs_review', matchedMovementId: 'mv-9', createdAt: new Date() }, { id: 'cx4', userId: 'u-in', bankMatchStatus: 'none', createdAt: new Date() });
+    t('#1177 server (PICAROJA): confirmar un comprobante vinculado a una transferencia del banco con API ⇒ NO cuenta; uno común ⇒ como una carga a mano', await Z.X._dniCbuDepositAcct(Z.W.users.find((u) => u.id === 'u-in'), null, null, { reviewId: 'cx3' }) === null && (await Z.X._dniCbuDepositAcct(Z.W.users.find((u) => u.id === 'u-in'), null, null, { reviewId: 'cx4' })).key === 's2');
+    t('#1177 server (PICAROJA): el comprobante de OTRO cliente no se usa', (await Z.X._dniCbuDepositAcct(Z.W.users.find((u) => u.id === 'u-in'), null, null, { reviewId: 'cx1' })).key === 's2');
+    t('mutación: no mirar si el comprobante confirmado vino por el banco con API → se nota', await (async () => { const Y = mk3({ src: mut(block, '    if (rc && rc.matchedMovementId) return null; // la plata entró por un banco con API\n', ''), comps: [{ id: 'cx3', userId: 'u-in', bankMatchStatus: 'needs_review', matchedMovementId: 'mv-9', createdAt: new Date() }] }); return (await Y.X._dniCbuDepositAcct(Y.W.users.find((u) => u.id === 'u-in'), null, null, { reviewId: 'cx3' })) !== null; })());
+    Z = mk3({ userDown: true });
+    t('#1177 server: si la base falla, la carga NO se frena (no cuenta y listo)', await Z.X._dniCbuDepositAcct({ id: 'u-in', role: 'user', username: 'x' }, null, null) === null);
+    Z = mk3({ flag: false });
+    t('#1177 server: llave apagada ⇒ la carga no lleva marca y no se leen comprobantes', await Z.X._dniCbuDepositAcct({ id: 'u-in', role: 'user' }, null, null) === null && !Z.W.compReads);
+    // la carga consumió una transferencia hgcash ⇒ deja de contar
+    Z = mk3({ txs: [tx('s1', 600, { id: 'tx-a' }), tx('s1', 400, { id: 'tx-b' })] });
+    t('#1177 (PICAROJA) antes: con las dos cargas la cuenta 1 está llena', (await Z.X._cbuForUser('u-in')).acctKey === 's2');
+    await Z.X._dniCbuUntagDeposit('tx-b');
+    t('#1177 (PICAROJA): sacarle la marca a una carga que consumió una transferencia hgcash ⇒ deja de contar y se relee', (await Z.X._cbuForUser('u-in')).acctKey === 's1' && Z.W.txAggs === 2 && Z.W.txs.find((y) => y.id === 'tx-b').metadata.dniCbuSkip === 'hgcash');
+    await Z.X._dniCbuUntagDeposit({ $ne: null });
+    t('#1177 (PICAROJA): sacar la marca solo con un id de texto', Z.W.writes.filter((w) => w[0] === 'tx').length === 1);
+    // cuenta del cierre al confirmar (#1173c) con varias cuentas
+    Z = mk3({ bankAcct: (cbu) => ({ [CBU_SP]: 'acc-1', [CBU_S2]: 'acc-2', [CBU_S3]: 'acc-3' }[String(cbu).replace(/\D/g, '')] || 'main') });
+    all('#1177 cierre: confirmar un comprobante special_cbu va a la cuenta especial a la que FUE', [
+      await Z.X._dniCbuReviewAccount({ bankMatchStatus: 'special_cbu', destCbu: 'x', dniCbuAcct: 's2', dniCbuCbu: CBU_S2 }) === 'acc-2',
+      await Z.X._dniCbuReviewAccount({ bankMatchStatus: 'special_cbu', destCbu: 'x', dniCbuAcct: 's1', dniCbuCbu: CBU_S3 }) === 'acc-3', // manda el CBU anotado (después se cambió la fila)
+      await Z.X._dniCbuReviewAccount({ bankMatchStatus: 'special_cbu', destCbu: '...' + CBU_S2.slice(-8) }) === 'acc-2',            // de antes del #1177: por el destino
+      await Z.X._dniCbuReviewAccount({ bankMatchStatus: 'special_cbu', destCbu: 'cuenta.especial' }) === 'acc-1',
+      await Z.X._dniCbuReviewAccount({ bankMatchStatus: 'special_cbu', destCbu: null }) === 'acc-1',                                  // no se reconoce ⇒ la 1ª sin pausar
+      await Z.X._dniCbuReviewAccount({ bankMatchStatus: 'none', dniCbuCbu: CBU_S2 }) === null
+    ]);
+    // tarjeta
+    Z = mk3({ txs: [tx('s1', 1000), tx('s2', 120)] });
+    const st = await Z.X._dniCbuPanelState();
+    t('#1177 tarjeta: lo cargado hoy / mes por cuenta y cuál está EN USO', st.usage.day.s1 === 1000 && st.usage.day.s2 === 120 && st.usage.nDay.s1 === 1 && st.inUse.key === 's2' && st.inUse.lap === 1 && st.config.accounts.length === 2);
+    t('#1177 tarjeta: avisa cuál cuenta especial NO está en "Cuentas del cierre" (la 2, …' + CBU_S2.slice(-4) + ')', st.warnings.filter((w) => /NO está cargada como cuenta secundaria/.test(w)).length === 1 && st.warnings.some((w) => w.includes('especial 2 (…' + CBU_S2.slice(-4) + ')')));
+    Z = mk3({ txs: [tx('s1', 1000), tx('s2', 500)] });
+    t('#1177 tarjeta: todas al tope ⇒ aviso claro', (await Z.X._dniCbuPanelState()).warnings.some((w) => /llegaron a su tope/.test(w)));
+    Z = mk3();
+    const cf = await Z.X._dniCbuActive();
+    t('#1177 comprobante: el destino es la 2ª cuenta especial ⇒ especial (con su texto)', await Z.X._dniCbuComprobanteDest(cf, { id: 'c1', destCbu: CBU_S2 }) === '…' + CBU_S2.slice(-4));
+    const own = await Z.X._dniCbuOwn(cf);
+    t('#1177 lo NUESTRO incluye todas las cuentas especiales (CBU y titular)', own.cbus.includes(CBU_S2) && own.cbus.includes(CBU_SP));
+    Z = mk3(); Object.assign(Z.W.users.find((u) => u.id === 'u-in'), { cbuShownKey: 's2', cbuShownCbu: CBU_S2, cbuShownAt: new Date() });
+    { const r2 = await Z.call('GET /api/admin/dni-cbu/user/:userId', { user: as('depositor'), params: { userId: 'u-in' } });
+      t('#1177 cartel del chat: dice la cuenta especial que se le mostró', r2.code === 200 && r2.body.card.shown && r2.body.card.shown.n === 2 && r2.body.card.specialLast4 === CBU_S2.slice(-4)); }
+
+    // enganches en el resto del server
+    const depR = between(srv, 'async function _agentDepositHandler(', '\n}\n');
+    t('#1177 enganche: la carga manual (_agentDepositHandler) pregunta a qué cuenta especial va ANTES de crear la Transaction y la anota (clave + CBU)', depR.indexOf('const _dcDepAcct = await _dniCbuDepositAcct(user, null, null, { reviewId: body && body._fromReviewId });') > 0 && depR.indexOf('_dcDepAcct ? { dniCbuAcct: _dcDepAcct.key, dniCbuCbu: _dcDepAcct.cbu } : {}') > depR.indexOf('const _dcDepAcct') && depR.indexOf('const _dcDepAcct') < depR.indexOf("type: 'deposit',"));
+    t('#1177 enganche: la memoria se invalida DESPUÉS de crear la Transaction y la carga que consumió una transferencia hgcash pierde la marca', depR.indexOf('_dniCbuUsageTouch();') > depR.indexOf("type: 'deposit',") && /const _hgConsumeP = hgcashConsumeOnManualDeposit\(/.test(depR) && /_hgConsumeP\.then\(\(hit\) => \(hit === true \? _dniCbuUntagDeposit\(_depTxId\) : null\)\)\.catch\(\(\) => \{\}\);/.test(depR) && !/_dniCbuUsageCache\.(at|freshUntil) = 0/.test(between(block, 'async function _dniCbuDepositAcct(', '\n}\n')));
+    t('#1177 enganche: "Cargas pendientes" y la carga de prueba siguen pasando por el MISMO handler (no hay otra carga a mano que marcar)', (srv.match(/_agentDepositHandler\(/g) || []).length === 4);
+    t('#1177 enganche: el comprobante al especial guarda a qué cuenta fue', /bankMatchStatus: 'special_cbu', toApiBank: false, \.\.\.\(_dcAcct \? \{ dniCbuAcct: _dcAcct, dniCbuCbu: _dcAcctCbu \} : \{\}\)/.test(srv));
+    t('#1177 modelos: Transaction con índice PARCIAL por la marca; Comprobante.dniCbuAcct sin default', /'metadata\.dniCbuAcct': 1, timestamp: 1 \}, \{ name: 'dniCbuAcct_ts', partialFilterExpression/.test(read('src/models/Transaction.js')) && /dniCbuAcct: \{ type: String \}/.test(read('src/models/Comprobante.js')));
+    t('#1177 privacidad: la cuenta mostrada (cbuShownKey) no sale en ninguna respuesta al cliente', !/cbuShownKey|acctKey/.test(cutRoute("app.get('/api/config/cbu'") + cutRoute("app.post('/api/cbu/request'")) && cutRoute("app.get('/api/config/cbu'").length > 0);
+    t('#1177 panel: 3 filas por cuenta, topes y "cuando todas llegan al tope"', /id="dniCbuAccounts"/.test(html) && /id="dniCbuOnAllFull"/.test(html) && /value="restart"/.test(html) && /dniCbuAcc\$\{i\}LimitDay/.test(admBlock) && /dniCbuAcc\$\{i\}LimitMonth/.test(admBlock) && /dniCbuAcc\$\{i\}Paused/.test(admBlock) && !/id="dniCbuNumber"|'dniCbuNumber'/.test(html + adm));
+    t('#1177 panel: el aviso 🆕 de COMANDOS sigue leyendo "activo" de la config nueva', /nw\.textContent = c\.active \?/.test(between(adm, 'async function loadDniCbuNewState() {', '\n}\n')) && D.normalizeConfig(D.parseConfig(good3).value).active === true);
+  }
+
   const dupS = (txt) => { const m = txt.match(/^(async )?function [A-Za-z0-9_$]+/gm) || []; const n = m.map((x) => x.split(' ').pop()); return n.filter((x, i) => n.indexOf(x) !== i); };
   t('sin funciones duplicadas en server.js ni en admin.js', dupS(srv).length === 0 && dupS(adm).length === 0);
 

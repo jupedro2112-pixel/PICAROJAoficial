@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-15** (#1176)
+> **Última actualización: 2026-12-15** (#1177)
 
 ## Sesión 2026-11-09
 
@@ -15943,6 +15943,54 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
   es idéntica a `main` (incluido el pedido a la IA). **NO probado:** navegador real, Finpro de punta a punta, base / banco / IA reales.
 - **Para prender:** COMANDOS → 🪪 CBU por DNI (dueño del panel): cargar la cuenta especial como cuenta secundaria en Cierres → Cuentas del
   cierre, completar rango + CBU + titular + banco + documentos nuestros, tildar "Activar".
+
+### 1177. 🪪 CBU por DNI — hasta 3 CUENTAS ESPECIALES con tope diario / mensual y rotación (réplica #244 de AUTOREEMBOLSOSjygactivo) — panel v336
+- **Pedido del owner (2026-12-15, en AUTOREEMBOLSOS):** que el CBU especial pueda tener hasta 3 cuentas "como en todos", que roten según lo que
+  entra por día, con el tope en la configuración; como la cuenta (sin API) no informa lo que entra, se mide por lo que se CARGÓ. Decisiones del
+  owner: (1) cuando todas llegan al tope se ELIGE en la tarjeta: ver el CBU de todos o arrancar otra vuelta; (2) tope diario y/o mensual;
+  (3) cada cuenta con su propio tope; (4) sin aviso por Telegram por ahora. Se replica con las correcciones de su auditoría (mismo commit del origen).
+- **Igual que en el origen:** `src/services/dniCbu.js` copiado del origen (+ las dos diferencias de siempre: comentario de `chargeSource` y rol
+  `cajero`): `parseConfig` / `normalizeConfig` con `accounts[]` (clave fija por FILA `s1`–`s3`, `limitDay` / `limitMonth` en pesos o null, `paused`)
+  + `onAllFull` (`normal` | `restart`); forma vieja de una cuenta ⇒ `s1`; arriba se repite la 1ª cuenta SIN pausar. `pickAccount` (sin estado: la
+  1ª sin pausar que no llegó al tope; "otra vuelta" = tope DIARIO × vuelta, el MENSUAL es duro), `usageForCfg` (por CBU: reordenar filas no
+  mezcla lo cargado; cambiar el CBU de una fila arranca de cero), `attributeDeposit`, `destSpecialAccount`, `artBounds` (día / mes argentino).
+  En `server.js`: `_cbuForUser` devuelve `acctKey` y anota `User.cbuShownKey` / `cbuShownCbu` / `cbuShownAt` (select:false, sin esperar,
+  condicional); `_dniCbuUsage` (aggregate con memoria de 20 s + generación, una lectura a la vez, 5 s sin reintentar tras un fallo; sin lectura
+  ⇒ la 1ª cuenta); `_dniCbuDepositAcct`; `_dniCbuOwn` / `_dniCbuComprobanteDest` con todas las cuentas; tarjeta con lo cargado hoy / mes por
+  cuenta, 🟢 EN USO (vuelta N) y avisos; cartel del chat con la cuenta mostrada; el comprobante al especial guarda `Comprobante.dniCbuAcct` /
+  `dniCbuCbu`; índice parcial `dniCbuAcct_ts` en Transaction.
+- **Cómo se mide lo que entró (adaptado a este repo):** acá hay UNA sola carga a mano, `_agentDepositHandler` (la usan `/api/admin/deposit`, el
+  Confirmar de "Cargas pendientes" y la carga de prueba del tester, que solo existe en el entorno de prueba con 1girox simulado). Ahí, ANTES del
+  `Transaction.create`, `_dniCbuDepositAcct(user, null, null, { reviewId: body._fromReviewId })` marca `metadata.dniCbuAcct` + `dniCbuCbu`
+  (nunca frena ni tira). **Origen:** la carga a mano de acá no declara origen ni elige una transferencia de la bandeja (pregunta "¿En qué cuenta
+  entró la plata?", que de fábrica dice "Cuenta principal") ⇒ se pasa `null` (cuenta, como el `sin_movimiento` del origen). **Lo del banco con
+  API queda afuera por dos caminos propios:** (a) el comprobante que se confirma en Cargas pendientes vinculado a una transferencia
+  (`matchedMovementId`) ⇒ no marca; si ese comprobante es `special_cbu`, manda SU cuenta (aunque tenga más de 24 h); (b) acá no existe el
+  `metadata.movementId` sumado después del origen: si `hgcashConsumeOnManualDeposit` consumió una transferencia hgcash pendiente del mismo
+  cliente y monto, `_dniCbuUntagDeposit` le saca la marca a esa carga (`metadata.dniCbuSkip:'hgcash'`; la promesa del consumo se guarda sin
+  esperarla). Se suman las marcadas `type:'deposit'` sin `failed` NI `cancelled` (acá una anulada queda `cancelled`) y sin `metadata.movementId`.
+- **Otras rutas que acreditan algo a un cliente (revisadas, NO marcan, a propósito):** `/api/admin/bonus` (bonificación, no es una
+  transferencia), `/api/admin/roulette/:id/retry-credit`, regalos / reembolsos; las cargas
+  automáticas del banco (`_hgcashCreditToPlatform`, `/api/admin/hgcash/movements/:movementId/platform`) y la carga adelantada (`_advanceFinish`:
+  un comprobante `special_cbu` nunca entra ahí) son de un banco con API.
+- **Cierre (#1173c con varias cuentas):** `_dniCbuReviewAccount` usa el CBU anotado en el comprobante (`dniCbuCbu`); para los de antes del
+  #1177, la cuenta que muestra su destino (CBU recortado / alias); si no, la 1ª sin pausar (lo de antes). La tarjeta avisa CUÁL cuenta especial
+  falta en Cierres → Cuentas del cierre.
+- **No se replica:** PEPEPAY (`_ppOurCbuSet`, acá no existe), `_systemFactsForAi` (acá no existe). Sin `featureFlags`: la llave sigue siendo
+  el tilde de la tarjeta (`Config['dniCbu'].enabled`). El aviso 🆕 de COMANDOS (`loadDniCbuNewState`) sigue leyendo `config.active` (verificado).
+- **Límites conocidos (como el origen):** mide lo CARGADO, no lo que llegó a la cuenta; un cliente que transfiere a una cuenta vieja después de
+  rotar suma en esa (si mandó comprobante) o en la última que se le mostró; con la memoria de 20 s y varias instancias una cuenta puede pasarse
+  del tope por las cargas de esos segundos; una carga "sin transferencia" de un cliente del especial (p. ej. una corrección) también suma (lado
+  seguro: rota antes). Propio de acá: si el cajero carga a mano una transferencia que entró por hgcash pero sin transferencia pendiente
+  emparejable, cuenta igual (lado seguro).
+- **Despliegue:** durante un despliegue por tandas (instancias viejas y nuevas a la vez) **no tocar la tarjeta 🪪** (una vieja guardaría la
+  forma de una sola cuenta) y las cargas hechas en instancias viejas no se marcan. APAGADO de fábrica: con la llave apagada nada cambia (ni
+  se lee lo cargado ni se anota la cuenta mostrada).
+- **Archivos:** `server.js`, `src/services/dniCbu.js`, `src/models/{User,Comprobante,Transaction}.js`, `public/adminprivado2026/{admin.js,index.html}`,
+  `public/admin-sw.js` (v336), `scripts/test-dni-cbu.js`, docs.
+- **Tests:** `node scripts/test-dni-cbu.js` → 510 OK (70 nuevos de la sección 11, con mutaciones; 2 casos viejos que cargaban la llave con
+  `_cbuForUser` ahora la cargan con `_dniCbuKeyOn`, porque `_cbuForUser` anota la cuenta mostrada). Todos los `scripts/test-*.js` OK salvo los 3
+  de siempre, que fallan igual sin este cambio (`test-server-boot`, `test-sorteos-front`, `test-sorteos-server`). No probado en navegador real.
 
 ### 1176. Todo lo de BANCO / CBU pasa a 🏛️ Bancos — Configuración — panel v334
 - **Pedido del owner (2026-12-15):** "quiero que todo lo que sea BANCO, CBU, etc. se active desde BANCOS CONFIGURACION y no desde COMANDOS,

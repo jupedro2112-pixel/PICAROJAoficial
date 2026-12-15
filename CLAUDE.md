@@ -44,7 +44,7 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
 ## Estructura
 
 - `src/services/dniCbu.js` + bloque `#242 CBU POR DNI` de `server.js` — 🪪 CBU por DNI (#1173, réplica #242 de AUTOREEMBOLSOS; llave
-  `Config['dniCbu'].enabled`, APAGADA de fábrica). Detalle en `docs/ARCHITECTURE.md` → "🪪 CBU por DNI".
+  `Config['dniCbu'].enabled`, APAGADA de fábrica; hasta 3 cuentas especiales con tope desde #1177). Detalle en `docs/ARCHITECTURE.md` → "🪪 CBU por DNI".
 - `server.js` (~15.7k líneas) — entry point. ~180 rutas, authMiddleware inline (~L2477),
   Socket.IO (~L7325), motores cron por setInterval (~L14100+), bootstrap async con SSM
   (final del archivo). Comentario dice "en migración" pero en la práctica sigue
@@ -275,7 +275,11 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
   Sin la lista automática de documentos NUESTROS (`own.autoOk === false`) ninguna fuente automática aprende (`own_unknown`, #242c/d): toda
   fuente nueva lo mira. Una ruta nueva que ESCRIBA lee la llave con `_dniCbuKeyOnFresh()` (sin memoria) y chequea rol / dueño ADENTRO de la
   ruta. Un comprobante `special_cbu` se confirma en Cargas pendientes y su cuenta del cierre sale de `_dniCbuReviewAccount` (#1173c). No renombrar `// ===== #242 CBU POR DNI` /
-  `// ===== fin #242 CBU POR DNI =====`. Test: `node scripts/test-dni-cbu.js`.
+  `// ===== fin #242 CBU POR DNI =====`. **#1177 (réplica #244):** hasta 3 cuentas especiales (`Config['dniCbu'].accounts`, clave = fila del panel
+  `s1`–`s3`) con tope diario / mensual que rotan (`dniCbu.pickAccount`, sin estado); lo cargado sale de las cargas a mano marcadas con
+  `_dniCbuDepositAcct` (`metadata.dniCbuAcct` / `dniCbuCbu`, antes del `Transaction.create`, nunca frena la carga): hoy todo pasa por
+  `_agentDepositHandler`; **un flujo NUEVO de carga a mano que no use ese handler tiene que marcar su Transaction con `_dniCbuDepositAcct`**.
+  Test: `node scripts/test-dni-cbu.js`.
 - **Listas por URL del `adminMiddleware` (#1173c / #1173d):** `OWNER_ONLY_MUTATIONS` / `STAFF_DENY_MUTATIONS` se comparan contra
   `_authzPath(req)` (= `baseUrl + path`, lo que Express usó para RUTEAR), nunca contra el texto de `req.originalUrl`: con `#x`, una URL
   absoluta o una barra invertida el texto no coincidía y Express atendía la ruta igual (un admin que no era el dueño cambiaba el CBU de todos).
