@@ -2525,7 +2525,7 @@ recortada en `?` y `#`, #1173c).
 **Privacidad.** DNI nunca a la app, a publicistas, a webhooks salientes, a logs en claro (`maskDni`) ni a notas del chat. `StaffAudit` tapa
 `dni` / `ownDocs` (`_AUDIT_SECRET_RX`). `comunidad` y publicistas no ven cartel, distintivo ni rutas.
 
-**Panel.** Tarjeta 🪪 en COMANDOS (`dniCbuForm`, solo admin general, guarda el dueño), cartel `chatDniCbuBanner` en el chat y distintivo en
+**Panel.** Tarjeta 🪪 en 🏛️ Bancos — Configuración (`dniCbuForm`, solo admin general, guarda el dueño; la carga `loadBanksConfigSection()` — #1175, réplica #245: antes estaba en COMANDOS, que ahora solo conserva el aviso 🆕 con su estado vía `loadDniCbuNewState()`), cartel `chatDniCbuBanner` en el chat y distintivo en
 Usuarios (`cbuSpecial`, lo agrega `_dniCbuDecorateUsers` solo con la función activa). Botones por `data-dc-*`, nada del cliente en un `onclick`.
 
 **Test:** `node scripts/test-dni-cbu.js`.

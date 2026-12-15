@@ -7175,7 +7175,7 @@ app.get('/api/auth/check-username', authLimiter, async (req, res) => {
 // ============================================================
 // Pedido del dueño (2026-12-06): a los clientes cuyo DNI cae en un RANGO configurable (o que el staff marcó a mano) se les
 // muestra un CBU ESPECIAL, distinto del de todos y SIN carga automática; el resto ve exactamente lo de siempre.
-// UNA llave, APAGADA de fábrica: `Config['dniCbu'].enabled` (COMANDOS → 🪪 CBU por DNI) + rango, CBU, titular y banco completos.
+// UNA llave, APAGADA de fábrica: `Config['dniCbu'].enabled` (🏛️ Bancos — Configuración → 🪪 CBU por DNI; #1175, antes en COMANDOS) + rango, CBU, titular y banco completos.
 // (El repo de origen tiene además la llave `featureFlags.dniCbu`; este repo no tiene `featureFlags`, así que `_dniCbuKeyOn()`
 // hace de llave leyendo `enabled` con memoria de 30 s por instancia.) Apagado ⇒ todo idéntico a antes: nadie ve otro CBU, no se
 // escribe ningún campo nuevo, el pedido a la IA de comprobantes es el mismo y las rutas de acá (salvo la tarjeta de
@@ -7192,7 +7192,7 @@ app.get('/api/auth/check-username', authLimiter, async (req, res) => {
 // publicistas; el registro del staff (#1125) guarda `dni` tapado (`_AUDIT_SECRET_RX`).
 const DNI_CBU_KEY = 'dniCbu';
 const DNI_CBU_ALERTS_KEY = 'dnicbualerts'; // Config guarda la clave en minúsculas
-const _dniCbuOff = (res) => res.status(404).json({ error: 'CBU por DNI está apagado (COMANDOS → 🪪 CBU por DNI).', code: 'FEATURE_OFF' });
+const _dniCbuOff = (res) => res.status(404).json({ error: 'CBU por DNI está apagado (🏛️ Bancos — Configuración → 🪪 CBU por DNI).', code: 'FEATURE_OFF' });
 
 // LLAVE (lo que en el repo de origen es `featureFlags.isOn('dniCbu')`): `Config['dniCbu'].enabled === true`, con memoria de
 // 30 s por instancia (apagar tarda como mucho 30 s en todas). Con la llave apagada y la memoria vigente NO toca la base.

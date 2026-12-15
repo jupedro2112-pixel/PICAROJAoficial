@@ -260,7 +260,7 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
   acoplada a `USERS_LIST_FIELDS` del backend (columna nueva ⇒ sumar campo al select).
   Detalle completo de trampas en `docs/ARCHITECTURE.md` §7.
 
-- **CBU por DNI (#1173, réplica #242 de AUTOREEMBOLSOS; APAGADO de fábrica, llave = `Config['dniCbu'].enabled` — acá no hay `featureFlags`):**
+- **CBU por DNI (#1173, réplica #242 de AUTOREEMBOLSOS; APAGADO de fábrica, llave = `Config['dniCbu'].enabled` — acá no hay `featureFlags`; tarjeta en 🏛️ Bancos — Configuración desde #1175):**
   todo lugar NUEVO que le muestre o le valide el CBU a un cliente pasa por `_cbuForUser(userId)` (nunca `getConfig('cbu')` directo). El especial
   vive solo en `Config['dniCbu']`: no sumarlo a `Config['cbu']`, a la rotación ni a las cuentas de un banco (es una cuenta SIN carga automática).
   `User.dni` guarda SIEMPRE el DNI (nunca CUIT/CUIL), sale solo de `dniCbu.dniFromIdDoc` sobre un campo de ORIGEN, jerarquía manual > banco >
@@ -680,6 +680,7 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
 
 ## Reglas permanentes del owner (valen en TODOS sus repos)
 
+- **Todo lo de BANCO / CBU se activa desde 🏛️ Bancos — Configuración (owner, 2026-12-15):** "quiero que todo lo que sea BANCO, CBU, etc. se active desde BANCOS CONFIGURACION así está todo separado correctamente". Una tarjeta o llave nueva de banco / CBU va en esa sección, nunca en COMANDOS. Hoy: CBU por DNI.
 - **CBU por DNI (owner, 2026-12-06):** el DNI del cliente se guarda SIEMPRE como DNI (nunca CUIT/CUIL) y solo del documento de QUIEN
   ENVÍA (nunca del titular / banco que recibe); ante la duda no se guarda nada. El comprobante es fuente válida y activa el CBU especial
   por sí solo ("no va a pasar nunca q fingan un dni falso"). Sin DNI conocido ⇒ el CBU de todos. No cambiarlo sin que el owner lo pida. Y nunca

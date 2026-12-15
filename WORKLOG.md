@@ -15944,6 +15944,23 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
 - **Para prender:** COMANDOS → 🪪 CBU por DNI (dueño del panel): cargar la cuenta especial como cuenta secundaria en Cierres → Cuentas del
   cierre, completar rango + CBU + titular + banco + documentos nuestros, tildar "Activar".
 
+### 1175. 🪪 CBU por DNI pasa a 🏛️ Bancos — Configuración (réplica #245 de AUTOREEMBOLSOSjygactivo) — panel v333
+- **Pedido del owner (2026-12-15):** "quiero que todo lo que sea BANCO, CBU, etc. se active desde BANCOS CONFIGURACION así está todo
+  separado correctamente". Regla nueva en `CLAUDE.md` (Reglas permanentes del owner).
+- **Qué cambió:** la tarjeta `dniCbuForm` (🪪 CBU por DNI, con su checkbox `dniCbuEnabled` = la llave `Config['dniCbu'].enabled`) se movió
+  tal cual de COMANDOS a `banksConfigSection`, arriba de 🏦 Bancos automáticos. `loadBanksConfigSection()` llama `loadDniCbuCard()`;
+  `loadInstallBonusPct()` (COMANDOS) ya no. El aviso 🆕 de COMANDOS queda, con link a Bancos — Configuración, y su estado lo pinta
+  `loadDniCbuNewState()` (función nueva, solo lee `/api/admin/dni-cbu/config`). Guardar / recorrida siguen llamando `loadDniCbuCard()`
+  (mismo DOM, ahora en Bancos). Textos: error `FEATURE_OFF` del server y comentario de la llave dicen 🏛️ Bancos — Configuración.
+- **Adaptaciones vs el origen:** acá no hay `featureFlags` ni bloque 🔌 "Funciones de banco" (la llave es el checkbox de la tarjeta),
+  no hay PEPEPAY ni las 3 cuentas del #244. En este repo el formulario "💳 CBU que ve el cliente" sigue en COMANDOS (en Bancos —
+  Configuración no hay), así que la tarjeta va después del texto de arriba de la sección. Bancos — Configuración es solo para el admin
+  general, igual que la tarjeta.
+- **Tests:** `node scripts/test-dni-cbu.js` → 434 OK (5 nuevos: tarjeta dentro de Bancos y una sola vez, COMANDOS sin la tarjeta y con el
+  link, cargador de Bancos la carga / el de COMANDOS no, rol del menú, textos del server; SW v333). Todos los `scripts/test-*.js` OK salvo
+  los 3 de siempre, que fallan igual en `main` (`test-server-boot` sin JWT_SECRET, `test-sorteos-front`, `test-sorteos-server`).
+  No probado en navegador real.
+
 ### 1174. 🤖 El bot de soporte llamaba al CLIENTE con su propio nombre ("¡De nada, Sofía!")
 - **Reporte del equipo (2026-12-08, usuario `picalucio56`):** el cliente escribió "Gracias" y el bot (turno "Sofía") contestó
   "¡De nada, Sofía! Cualquier cosa que necesites, acá estamos 😊". Ya había pasado en varios chats; no en todos.

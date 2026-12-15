@@ -1258,7 +1258,20 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     const bfm = await runBf(mut(admBlock, "if (failed) { if (st)", "if (false) { if (st)"));
     t('mutación (#242d panel): sin ese corte el "Listo" tapa el error → se nota', bfm.toasts.some((x) => /^Listo/.test(x[0])));
   }
-  t('panel: versión del SW del panel v332', /CACHE_VERSION = 'v332'/.test(read('public/admin-sw.js')));
+  t('panel: versión del SW del panel v333', /CACHE_VERSION = 'v333'/.test(read('public/admin-sw.js')));
+  // #1175 (réplica #245, owner): todo lo de BANCO / CBU se activa en 🏛️ Bancos — Configuración, no en COMANDOS.
+  {
+    const iBanks = html.indexOf('<section id="banksConfigSection"'), iCmd = html.indexOf('<section id="commandsSection"');
+    const secEnd = (i) => html.indexOf('</section>', i);
+    const iForm = html.indexOf('id="dniCbuForm"');
+    t('#1175: la tarjeta 🪪 CBU por DNI está dentro de 🏛️ Bancos — Configuración (y una sola vez)', iBanks > 0 && iForm > iBanks && iForm < secEnd(iBanks) && html.split('id="dniCbuForm"').length === 2);
+    t('#1175: COMANDOS ya no tiene la tarjeta (solo el aviso 🆕 que apunta a Bancos)', iCmd > 0 && !(iForm > iCmd && iForm < secEnd(iCmd)) && /se prende en la tarjeta <b>🪪 CBU por DNI<\/b> de <a href="#" onclick="switchSection\('banksConfig'\)/.test(html));
+    const bLoader = (adm.match(/async function loadBanksConfigSection\(\) \{[\s\S]*?\n\}/) || [''])[0];
+    const cLoader = (adm.match(/async function loadInstallBonusPct\(\) \{[\s\S]*?\n\}/) || [''])[0];
+    t('#1175: el cargador de Bancos — Configuración carga la tarjeta; el de COMANDOS ya no (solo el estado del aviso)', /try \{ loadDniCbuCard\(\); \} catch \(_\) \{\}/.test(bLoader) && !/loadDniCbuCard\(/.test(cLoader) && /try \{ loadDniCbuNewState\(\); \} catch \(_\) \{\}/.test(cLoader));
+    t('#1175: Bancos — Configuración solo para el admin general', /section === 'banksConfig'\) \{ if \(currentAdmin\?\.role !== 'admin'\)/.test(adm));
+    t('#1175: ningún texto manda a COMANDOS para el CBU por DNI', !/COMANDOS → 🪪 CBU por DNI/.test(read('server.js')) && /apagado \(🏛️ Bancos — Configuración → 🪪 CBU por DNI\)/.test(read('server.js')));
+  }
   t('PWA: no se tocó (sigue en v758 y no conoce el DNI ni el modo en NINGÚN archivo de la app)', /CACHE_VERSION = 'v758'/.test(read('public/firebase-messaging-sw.js')) && !/dniCbu|cbuMode|cbuSpecial|dni-cbu/.test(fs.readdirSync(path.join(root, 'public', 'js')).filter((x) => x.endsWith('.js')).map((x) => read('public/js/' + x)).join('\n') + read('public/index.html') + read('public/firebase-messaging-sw.js')));
   const dupS = (txt) => { const m = txt.match(/^(async )?function [A-Za-z0-9_$]+/gm) || []; const n = m.map((x) => x.split(' ').pop()); return n.filter((x, i) => n.indexOf(x) !== i); };
   t('sin funciones duplicadas en server.js ni en admin.js', dupS(srv).length === 0 && dupS(adm).length === 0);

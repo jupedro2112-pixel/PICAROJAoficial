@@ -7464,6 +7464,17 @@ async function loadDniCbuCard() {
         _dniCbuCardInfo(j);
     } catch (_) { hide(); }
 }
+// #1175: el aviso 🆕 de COMANDOS muestra si está activo (la tarjeta está en 🏛️ Bancos — Configuración). Solo admin general.
+async function loadDniCbuNewState() {
+    const nw = document.getElementById('dniCbuNewState');
+    if (!nw || !(currentAdmin && currentAdmin.role === 'admin')) return;
+    try {
+        const r = await authFetch('/api/admin/dni-cbu/config');
+        if (!r.ok) return;
+        const j = await r.json(); const c = j.config || {};
+        nw.textContent = c.active ? '— 🟢 activo' : '— ⚪ apagado';
+    } catch (_) {}
+}
 async function saveDniCbuCard() {
     const val = (id) => { const e = document.getElementById(id); return e ? String(e.value || '').trim() : ''; };
     const chk = document.getElementById('dniCbuEnabled');
@@ -7508,7 +7519,7 @@ async function dniCbuBackfill() {
     } catch (_) { showToast('Error de conexión', 'error'); }
     finally { if (btn) btn.disabled = false; }
 }
-window.renderDniCbuBanner = renderDniCbuBanner; window.loadDniCbuCard = loadDniCbuCard; window.saveDniCbuCard = saveDniCbuCard; window.dniCbuBackfill = dniCbuBackfill; window.loadDniCbuState = loadDniCbuState;
+window.renderDniCbuBanner = renderDniCbuBanner; window.loadDniCbuCard = loadDniCbuCard; window.loadDniCbuNewState = loadDniCbuNewState; window.saveDniCbuCard = saveDniCbuCard; window.dniCbuBackfill = dniCbuBackfill; window.loadDniCbuState = loadDniCbuState;
 // ====== fin #242 CBU por DNI ======
 
 // #590: clave de Datos IA
@@ -8287,7 +8298,7 @@ window.webhookScopeChanged = webhookScopeChanged; window.webhookSave = webhookSa
 async function loadInstallBonusPct() {
     try { loadPublicBaseUrl(); } catch (_) {} // #589
     try { loadSiblingSites(); } catch (_) {} // #1172
-    try { loadDniCbuCard(); } catch (_) {} // #242: tarjeta 🪪 CBU por DNI (solo admin general)
+    try { loadDniCbuNewState(); } catch (_) {} // #1175: la tarjeta 🪪 CBU por DNI vive en 🏛️ Bancos — Configuración; acá solo el estado del aviso 🆕
     try { loadDatosIaPin(); } catch (_) {} // #590
     try { loadRegistrationMode(); } catch (_) {} // #421
     try { loadPublisherWelcome(); } catch (_) {} // #1024
@@ -9891,6 +9902,7 @@ async function loadBanksConfigSection() {
     loadHgcashCredentials(); // cuentas hgcash
     loadFinproCard();       // Finpro (modo + cuentas)
     loadBankRotation();     // rotación automática
+    try { loadDniCbuCard(); } catch (_) {} // #1175 (réplica #245): tarjeta 🪪 CBU por DNI (solo admin general)
 }
 // El CBU que ve el cliente vive en ⚙️ Configuración: se refresca ahí si está a la vista (cambia al rotar la cuenta en uso).
 async function loadCBUConfigOnly() {
