@@ -15970,6 +15970,11 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
 - **Tests:** `node scripts/test-dni-cbu.js` → 440 OK (6 nuevos #1176: tarjetas dentro de Bancos una sola vez y fuera de COMANDOS, API de
   1girox en COMANDOS, orden, cargadores, refresco en vivo, textos del server; SW v334). Todos los `scripts/test-*.js` OK salvo los 3 de
   siempre, que fallan igual en `main` (`test-server-boot`, `test-sorteos-front`, `test-sorteos-server`). No probado en navegador real.
+- **Auditoría independiente (2026-12-15, sin hallazgos altos ni medios):** corregido — a quien no puede ver la API de 1girox (p. ej.
+  `comunidad`) se le esconde el sector entero del acordeón de COMANDOS y su chip (`_giroxSectorShow`), no solo la caja; el buscador
+  del acordeón ya no sugiere "CBU". Aceptado sin cambio: al abrir Bancos se piden dos veces las cuentas hgcash (inofensivo); la
+  descripción de `/sys_bank_down` ya guardada en la base sigue con el texto viejo (va con `$setOnInsert`); el aviso 🆕 que lleva a
+  Bancos le da "sin permiso" a `comunidad`. admin-sw v335.
 
 ### 1175. 🪪 CBU por DNI pasa a 🏛️ Bancos — Configuración (réplica #245 de AUTOREEMBOLSOSjygactivo) — panel v333
 - **Pedido del owner (2026-12-15):** "quiero que todo lo que sea BANCO, CBU, etc. se active desde BANCOS CONFIGURACION así está todo

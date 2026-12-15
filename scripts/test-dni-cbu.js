@@ -1258,7 +1258,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     const bfm = await runBf(mut(admBlock, "if (failed) { if (st)", "if (false) { if (st)"));
     t('mutación (#242d panel): sin ese corte el "Listo" tapa el error → se nota', bfm.toasts.some((x) => /^Listo/.test(x[0])));
   }
-  t('panel: versión del SW del panel v334', /CACHE_VERSION = 'v334'/.test(read('public/admin-sw.js')));
+  t('panel: versión del SW del panel v335', /CACHE_VERSION = 'v335'/.test(read('public/admin-sw.js')));
   // #1176 (owner 2026-12-15): TODO lo de BANCO / CBU en 🏛️ Bancos — Configuración (CBU que ve el cliente, hgcash, reenvío, movimientos, banco con fallas).
   {
     const iBanks = html.indexOf('<section id="banksConfigSection"'), iCmd = html.indexOf('<section id="commandsSection"');

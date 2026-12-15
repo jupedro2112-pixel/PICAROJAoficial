@@ -19578,14 +19578,24 @@ window.loadPlatToggles = loadPlatToggles; window.savePlatToggles = savePlatToggl
 
 
 // ====== #310 API de 1girox desde el panel (Base URL + API key) ======
+// #1176 (auditoría): sin permiso (p. ej. `comunidad`) se esconde el sector entero del acordeón de COMANDOS y su chip, no solo la caja
+// (antes la escondía junto con la tarjeta de hgcash, que pasó a 🏛️ Bancos — Configuración).
+function _giroxSectorShow(on) {
+    const box = document.getElementById('giroxCredBox'); if (!box) return;
+    const acc = box.closest('.cmd-acc');
+    if (acc) {
+        acc.style.display = on ? '' : 'none';
+        document.querySelectorAll('.cmd-chip[data-acc="' + acc.id + '"]').forEach((c) => { c.style.display = on ? '' : 'none'; });
+    }
+}
 async function loadGiroxCredentials() {
     const box = document.getElementById('giroxCredBox');
     const st = document.getElementById('giroxCredStatus');
     if (!box) return;
     try {
         const r = await authFetch('/api/admin/girox/credentials');
-        if (!r.ok) { box.style.display = 'none'; return; }
-        box.style.display = '';
+        if (!r.ok) { box.style.display = 'none'; _giroxSectorShow(false); return; }
+        box.style.display = ''; _giroxSectorShow(true);
         const j = await r.json();
         const src = j.source === 'panel' ? '<b style="color:#66ff99;">PANEL</b> (key …' + escapeHtml(j.keyLast4 || '') + ' · ' + escapeHtml(j.baseUrl || '') + ')'
             : j.source === 'env' ? '<b style="color:#ffd479;">VARIABLES DEL SERVIDOR</b> (' + escapeHtml(j.baseUrl || '') + ')'
@@ -20237,18 +20247,20 @@ function initCommandsAccordion() {
         chips.push({ acc: acc, body: body, ico: ico, title: title, color: color });
     });
     const bar = document.createElement('div'); bar.className = 'cmd-acc-bar';
-    bar.innerHTML = '<input type="search" id="cmdAccSearch" placeholder="Buscar sección (ej. reembolso, plataformas, CBU)…">' +
+    bar.innerHTML = '<input type="search" id="cmdAccSearch" placeholder="Buscar sección (ej. reembolso, plataformas, bono)…">' +
         '<button type="button" class="btn-secondary btn-small" id="cmdAccAll">Expandir todo</button>' +
         '<button type="button" class="btn-secondary btn-small" id="cmdAccNone">Contraer todo</button>';
     const index = document.createElement('div'); index.className = 'cmd-acc-index';
     chips.forEach(function (c) {
         const chip = document.createElement('button'); chip.type = 'button'; chip.className = 'cmd-chip'; chip.style.setProperty('--acc', c.color);
-        chip.innerHTML = '<span>' + c.ico + '</span>' + escapeHtml(c.title);
+        chip.innerHTML = '<span>' + c.ico + '</span>' + escapeHtml(c.title); chip.dataset.acc = c.acc.id;
         chip.addEventListener('click', function () { c.body.hidden = false; c.acc.classList.add('open'); c.acc.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
         index.appendChild(chip);
     });
     layout.parentNode.insertBefore(bar, layout);
     layout.parentNode.insertBefore(index, layout);
+    // #1176: si la API de 1girox ya se escondió (sin permiso) antes de armar el acordeón, el sector y su chip también
+    { const gb = document.getElementById('giroxCredBox'); if (gb && gb.style.display === 'none') _giroxSectorShow(false); }
     const setAll = function (open) { layout.querySelectorAll('.cmd-acc').forEach(function (a) { a.querySelector('.cmd-acc-body').hidden = !open; a.classList.toggle('open', open); }); };
     bar.querySelector('#cmdAccAll').addEventListener('click', function () { setAll(true); });
     bar.querySelector('#cmdAccNone').addEventListener('click', function () { setAll(false); });
