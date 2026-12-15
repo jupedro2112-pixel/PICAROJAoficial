@@ -1,5 +1,5 @@
 // #444 (owner 2026-10-18): HISTORIAL de fallas del banco (retiros). Un evento por alerta (inicio → cierre) y también los
-// "avisos de salida" sueltos (pago OK que avisa a clientes anotados sin alerta activa). Panel: Configuración → Banco con fallas.
+// "avisos de salida" sueltos (pago OK que avisa a clientes anotados sin alerta activa). Panel: 🏛️ Bancos — Configuración → Banco con fallas (#1176).
 const mongoose = require('mongoose');
 const schema = new mongoose.Schema({
   id: { type: String, required: true, unique: true, index: true },

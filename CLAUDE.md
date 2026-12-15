@@ -198,7 +198,7 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
   por instalar la app, `Config['installBonusPct']`, editable en COMANDOS).
 - **API de 1girox desde el panel (#310, 2026-10-17):** Base URL + key en Config['giroxCredentials'] (cifradas con
   `JWT_SECRET`, panel > env/SSM, `giroxService.setCredentialsOverride`). Sin API, `connected:false` ⇒ la landing no
-  crea cuentas y el casino no abre; se arregla cargándola en COMANDOS → Banco automático → "🎰 API de 1girox".
+  crea cuentas y el casino no abre; se arregla cargándola en COMANDOS → "🎰 API de 1girox (plataforma de juego)" (#1176: el banco automático hgcash ya no está en COMANDOS).
 - **hgcash desde el panel (2026-10-07 → #1160):** token de API y secreto del webhook se cargan en **🏛️ Bancos configuración** (hasta 3
   cuentas, cifradas con `JWT_SECRET` en `Config['hgcashAccounts']`; lo viejo de `Config['hgcashCredentials']` se migra solo a `a1`;
   **panel > SSM**; el webhook acepta la firma de cualquiera de las cuentas). El reenvío de avisos a otras páginas sale de
@@ -680,7 +680,7 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
 
 ## Reglas permanentes del owner (valen en TODOS sus repos)
 
-- **Todo lo de BANCO / CBU se activa desde 🏛️ Bancos — Configuración (owner, 2026-12-15):** "quiero que todo lo que sea BANCO, CBU, etc. se active desde BANCOS CONFIGURACION así está todo separado correctamente". Una tarjeta o llave nueva de banco / CBU va en esa sección, nunca en COMANDOS. Hoy: CBU por DNI.
+- **Todo lo de BANCO / CBU se activa desde 🏛️ Bancos — Configuración (owner, 2026-12-15):** "quiero que todo lo que sea BANCO, CBU, etc. se active desde BANCOS CONFIGURACION así está todo separado correctamente". Una tarjeta o llave nueva de banco / CBU va en esa sección, nunca en COMANDOS. Hoy (#1175/#1176): CBU que ve el cliente, CBU por DNI, banco automático hgcash + reenvío de avisos, movimientos del banco y banco con fallas (la API de 1girox es la plataforma de juego: sigue en COMANDOS).
 - **CBU por DNI (owner, 2026-12-06):** el DNI del cliente se guarda SIEMPRE como DNI (nunca CUIT/CUIL) y solo del documento de QUIEN
   ENVÍA (nunca del titular / banco que recibe); ante la duda no se guarda nada. El comprobante es fuente válida y activa el CBU especial
   por sí solo ("no va a pasar nunca q fingan un dni falso"). Sin DNI conocido ⇒ el CBU de todos. No cambiarlo sin que el owner lo pida. Y nunca

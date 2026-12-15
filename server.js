@@ -3716,7 +3716,7 @@ async function _hgcashGuardTick() {
     if (cur && cur.manualOff) { // lo apagó un admin a mano: no se toca, pero se recuerda cada 2 h
       const st = (await getConfig('hgcashGuardState', null)) || {};
       if (!st.alertedAt || Date.now() - new Date(st.alertedAt).getTime() > 2 * 3600000) {
-        try { io.to('admins').emit('security_alert', { message: `⚪ El BANCO AUTOMÁTICO está ${cur.enabled ? 'en modo SOMBRA' : 'APAGADO'} (lo cambió ${cur.manualOff.by || 'un admin'}): las cargas no entran solas. Comandos → Banco automático.`, at: new Date() }); } catch (_) {}
+        try { io.to('admins').emit('security_alert', { message: `⚪ El BANCO AUTOMÁTICO está ${cur.enabled ? 'en modo SOMBRA' : 'APAGADO'} (lo cambió ${cur.manualOff.by || 'un admin'}): las cargas no entran solas. 🏛️ Bancos — Configuración → 🏦 Banco automático (hgcash).`, at: new Date() }); } catch (_) {}
         await Config.set('hgcashGuardState', { alertedAt: new Date().toISOString() }, 'system');
       }
       return;
@@ -5601,7 +5601,7 @@ function _hgcashFanoutUrl() {
 }
 
 // #326 (owner 2026-10-06): los destinos del reenvío se cargan desde el PANEL
-// (Banco automático → "🔁 Reenviar los avisos a otras páginas"), sin tocar SSM.
+// (🏛️ Bancos — Configuración → Banco automático → "🔁 Reenviar los avisos a otras páginas", #1176), sin tocar SSM.
 // Config['hgcashFanout'] = { urls: [...] } (hasta 5). Si ese Config EXISTE manda
 // el panel (lista vacía = no reenviar a nadie); si no existe, sigue valiendo
 // HGCASH_FANOUT_URL como antes. Cache de 30 s por instancia.
@@ -6640,7 +6640,7 @@ app.post('/api/hgcash/webhook', async (req, res) => {
       // Fail-closed en producción: sin secreto no se puede validar la firma → NO se
       // procesa el webhook (evita inyección de movimientos/cargas falsas). En dev se permite.
       // #413 (seguridad): fail-closed SIEMPRE (antes sólo con NODE_ENV=production): sin secreto no se acredita nada.
-      logger.error('[hgcash] webhook RECHAZADO: falta el secreto (panel → Banco automático, o HGCASH_WEBHOOK_SECRET en SSM)');
+      logger.error('[hgcash] webhook RECHAZADO: falta el secreto (panel → 🏛️ Bancos — Configuración → hgcash — cuentas, o HGCASH_WEBHOOK_SECRET en SSM)');
       _hgWebhookDiag('sin_secreto', req);
       return res.status(503).json({ error: 'webhook no configurado' });
     }
@@ -17476,7 +17476,7 @@ async function initializeData() {
   // #879 (owner): "verificar el teléfono por única vez y después retirar sin problemas": se apaga el código SMS en CADA retiro (una vez;
   // el tilde sigue en Configuración). El teléfono verificado sigue siendo obligatorio para retirar.
   // #885 (owner): plazo por hito del fueguito = día×2 (10 fueguitos en 20 días); se edita después en el panel. firePlazoSince = desde cuándo vale.
-  // #890: el cliente no se entera de las fallas de pago (aviso apagado una vez; el tilde sigue en Configuración → banco) y el aviso de "retiro
+  // #890: el cliente no se entera de las fallas de pago (aviso apagado una vez; el tilde sigue en 🏛️ Bancos — Configuración → Banco con fallas) y el aviso de "retiro
   // demorado" pasa a "en proceso" (sólo si nadie lo editó).
   // #897 (owner: "configurá todo con carga mínima $2.000 para toda la página"): una vez; después se cambia en el panel.
   // #906: el texto de "Comprobante no válido" pide los datos completos en la foto (sólo si nadie lo editó).
@@ -17944,7 +17944,7 @@ async function initializeData() {
     {
       // #442: banco con fallas (retiros)
       name: '/sys_bank_down',
-      description: 'Alerta "BANCO CON FALLAS" que ve el cliente al querer retirar (se activa desde Configuración → Banco con fallas, o sola al fallar 2 pagos seguidos).',
+      description: 'Alerta "BANCO CON FALLAS" que ve el cliente al querer retirar (se activa desde 🏛️ Bancos — Configuración → Banco con fallas, o sola al fallar 2 pagos seguidos).',
       type: 'message',
       response: BANK_DOWN_DEFAULT
     },
@@ -19270,7 +19270,7 @@ const MIN_DEPOSIT_ARS_DEFAULT = 2000; // #897 (owner): carga mínima $2.000 en t
 const WITHDRAW_MIN_ARS_DEFAULT = 5000; // #976 (owner 2026-10-24): antes $10.000
 // #385: textos de los botones "Adjuntar comprobante aquí" / "Retirar premio" (editables en COMANDOS).
 // #442 (owner 2026-10-18): BANCO CON FALLAS (retiros). Config['bankOutage'] = { active, mode:'manual'|'auto', since, reason }.
-// Manual: tilde en Configuración → "Banco con fallas". Automático: 2 pagos hgcash fallidos seguidos la ACTIVAN; el primer pago
+// Manual: tilde en 🏛️ Bancos — Configuración → "Banco con fallas" (#1176; antes en COMANDOS). Automático: 2 pagos hgcash fallidos seguidos la ACTIVAN; el primer pago
 // OK la DESACTIVA (sólo si la activó el automático). Mientras está activa, POST /api/withdrawal/request responde 503 con
 // /sys_bank_down y anota al cliente en Config['bankOutageWaiters']; al normalizarse se les manda /sys_bank_up por chat + push.
 const BANK_DOWN_DEFAULT = '⚠️ El banco está con fallas en este momento y no podemos procesar retiros. Apenas se normalice te avisamos por acá para que vuelvas a intentarlo. Disculpá las molestias.';
@@ -19279,7 +19279,7 @@ const BANK_UP_DEFAULT = '✅ El banco ya se normalizó: podés volver a pedir tu
 // aviso a ese mismo cliente cuando el banco vuelve.
 const BANK_FAIL_CLIENT_DEFAULT = '⚠️ El banco está con fallas y tu retiro no pudo procesarse todavía. Quedó pendiente: apenas se normalice lo procesamos y te avisamos por acá. Disculpá las molestias.';
 const BANK_UP_PENDING_DEFAULT = '✅ El banco volvió a funcionar. Tu retiro pendiente se procesa ahora; si en un rato no lo ves acreditado, escribinos por Soporte. Disculpá las molestias.';
-// Config['bankOutageSettings']: todo editable desde Configuración → Banco con fallas.
+// Config['bankOutageSettings']: todo editable desde 🏛️ Bancos — Configuración → Banco con fallas (#1176).
 const BANK_SETTINGS_DEFAULT = { autoEnabled: true, failThreshold: 3, pauseWithdrawals: true, notifyFailedClient: false }; // #890: al cliente no se le avisa la falla
 async function getBankSettings() {
   try {
@@ -27146,9 +27146,9 @@ app.get('/api/admin/hgcash/diagnostico', authMiddleware, adminMiddleware, async 
     const w = diag || {}; const r = w.r || {};
     const cbuCfg = dig(cfg.cbu), cbuApp = dig(appCbu.number), cbuCuenta = dig(cuentaCbu);
     const causas = [];
-    if (!cfg.enabled) causas.push({ sev: 'alta', t: 'El banco automático está APAGADO', fix: 'Comandos → Banco automático: activarlo.' });
+    if (!cfg.enabled) causas.push({ sev: 'alta', t: 'El banco automático está APAGADO', fix: '🏛️ Bancos — Configuración → 🏦 Banco automático (hgcash): activarlo.' });
     if (cfg.mode !== 'auto') causas.push({ sev: 'alta', t: 'El banco automático está en modo "' + cfg.mode + '" (sólo mira, no carga)', fix: 'Ponerlo en modo auto.' });
-    if (!hgSvc.isEnabled()) causas.push({ sev: 'alta', t: 'Falta la clave (token) de la API del banco', fix: 'Cargarla en Comandos → Banco automático.' });
+    if (!hgSvc.isEnabled()) causas.push({ sev: 'alta', t: 'Falta la clave (token) de la API del banco', fix: 'Cargarla en 🏛️ Bancos — Configuración → 🟡 hgcash — cuentas.' });
     if (!secretOk) causas.push({ sev: 'alta', t: 'Falta el secreto del webhook: el sistema rechaza todos los avisos del banco', fix: 'Cargar el secreto del webhook (el mismo que figura en la cuenta del banco).' });
     if ((r.firma_invalida || 0) > 0 && !(r.ok || 0)) causas.push({ sev: 'alta', t: 'Llegan avisos del banco pero con FIRMA INVÁLIDA (' + r.firma_invalida + ' hoy): el secreto cargado no es el de la cuenta', fix: 'Copiar de nuevo el secreto del webhook de la cuenta hgcash y cargarlo en el panel.' });
     if (api.ok && api.entrantes > 0 && movIn === 0) causas.push({ sev: 'alta', t: 'El banco tiene ' + api.entrantes + ' transferencias entrantes hoy pero a nosotros no nos llegó ningún aviso', fix: 'En la cuenta hgcash, el webhook tiene que apuntar a https://picaroja.com/api/hgcash/webhook (o la otra página tiene que reenviarlo acá).' });

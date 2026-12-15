@@ -1258,7 +1258,24 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     const bfm = await runBf(mut(admBlock, "if (failed) { if (st)", "if (false) { if (st)"));
     t('mutación (#242d panel): sin ese corte el "Listo" tapa el error → se nota', bfm.toasts.some((x) => /^Listo/.test(x[0])));
   }
-  t('panel: versión del SW del panel v333', /CACHE_VERSION = 'v333'/.test(read('public/admin-sw.js')));
+  t('panel: versión del SW del panel v334', /CACHE_VERSION = 'v334'/.test(read('public/admin-sw.js')));
+  // #1176 (owner 2026-12-15): TODO lo de BANCO / CBU en 🏛️ Bancos — Configuración (CBU que ve el cliente, hgcash, reenvío, movimientos, banco con fallas).
+  {
+    const iBanks = html.indexOf('<section id="banksConfigSection"'), iCmd = html.indexOf('<section id="commandsSection"');
+    const secEnd = (i) => html.indexOf('</section>', i);
+    const inSec = (id, i0) => { const k = html.indexOf('id="' + id + '"'); return k > i0 && k < secEnd(i0); };
+    const moved = ['cbuBank', 'cbuTitular', 'cbuNumber', 'cbuAlias', 'hgcashConfigForm', 'hgcashFanoutBox', 'hgcashMovementsPanel', 'hgcashMovBody', 'hgcashBalanceVal', 'bankOutageForm', 'bankOutageHistory'];
+    t('#1176: las tarjetas de banco / CBU están dentro de 🏛️ Bancos — Configuración, una sola vez y fuera de COMANDOS', moved.every((id) => inSec(id, iBanks) && !inSec(id, iCmd) && html.split('id="' + id + '"').length === 2));
+    t('#1176: la API de 1girox (plataforma de juego) sigue en COMANDOS', inSec('giroxCredBox', iCmd) && !inSec('giroxCredBox', iBanks));
+    const ord = ['cbuBank', 'dniCbuForm', 'banksForm', 'hgAccountsForm', 'hgcashConfigForm', 'finproForm', 'hgcashMovementsPanel', 'bankOutageForm'].map((id) => html.indexOf('id="' + id + '"'));
+    t('#1176: orden en Bancos: CBU → 🪪 CBU por DNI → Bancos automáticos → hgcash → Finpro → movimientos → banco con fallas', ord.every((x, i) => x > 0 && (i === 0 || x > ord[i - 1])));
+    const bLoader = (adm.match(/async function loadBanksConfigSection\(\) \{[\s\S]*?\n\}/) || [''])[0];
+    const iLoader = (adm.match(/async function loadInstallBonusPct\(\) \{[\s\S]*?\n\}/) || [''])[0];
+    const cLoader = (adm.match(/async function loadCBUConfig\(\) \{[\s\S]*?\n\}/) || [''])[0];
+    t('#1176: el cargador de Bancos carga CBU, hgcash y banco con fallas; COMANDOS ya no', /loadCBUConfigOnly\(\)/.test(bLoader) && /loadHgcashConfig\(\)/.test(bLoader) && /loadBankOutage\(\)/.test(bLoader) && !/loadBankOutage\(/.test(iLoader) && !/loadHgcashConfig\(|cbuBank/.test(cLoader) && /loadGiroxCredentials\(\)/.test(cLoader));
+    t('#1176: el refresco en vivo de los movimientos mira 🏛️ Bancos — Configuración', /function _hgcashPanelVisible\(\) \{\s*const sec = document\.getElementById\('banksConfigSection'\)/.test(adm));
+    t('#1176: ningún texto del server manda a COMANDOS para el banco automático', !/Comandos → Banco automático/.test(read('server.js')));
+  }
   // #1175 (réplica #245, owner): todo lo de BANCO / CBU se activa en 🏛️ Bancos — Configuración, no en COMANDOS.
   {
     const iBanks = html.indexOf('<section id="banksConfigSection"'), iCmd = html.indexOf('<section id="commandsSection"');

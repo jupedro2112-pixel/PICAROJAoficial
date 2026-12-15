@@ -8305,7 +8305,6 @@ async function loadInstallBonusPct() {
     try { loadSupportBot(); } catch (_) {} // #1042
     try { loadClaudeDev(); } catch (_) {} // #1051
     try { loadAutoPctCard(); } catch (_) {} // #1053
-    try { loadBankOutage(); } catch (_) {} // #442
     try { loadWebhooksCard(); } catch (_) {} // #562 webhooks salientes
     const form = document.getElementById('installBonusPctForm');
     if (!form) return;
@@ -8512,29 +8511,16 @@ function renderCommands(commands) {
     `).join('');
 }
 
+// #1176: el nombre quedó de cuando acá vivía "Configuración CBU". El CBU que ve el cliente, el banco automático (hgcash),
+// los movimientos y el banco con fallas pasaron a 🏛️ Bancos — Configuración (los carga loadBanksConfigSection()); esto
+// carga sólo las tarjetas que siguen en COMANDOS.
 async function loadCBUConfig() {
-    try {
-        const response = await fetch(`${API_URL}/api/admin/cbu`, {
-            headers: { 'Authorization': `Bearer ${currentToken}` }
-        });
-        
-        if (response.ok) {
-            const data = await response.json();
-            document.getElementById('cbuBank').value = data.bank || '';
-            document.getElementById('cbuTitular').value = data.titular || '';
-            document.getElementById('cbuNumber').value = data.number || '';
-            document.getElementById('cbuAlias').value = data.alias || '';
-        }
-    } catch (error) {
-        console.error('Error loading CBU:', error);
-    }
-    
     // Cargar la config de la Comunidad / Canal de Telegram (config única del canal)
     loadCommunityConfig();
     // Cargar la config del código de bienvenida (admin general y depositor)
     loadWelcomeCodeConfig();
-    // Cargar la config del banco automático (hgcash)
-    loadHgcashConfig();
+    // #1176: el banco automático (hgcash) se carga en 🏛️ Bancos — Configuración; acá queda la API de 1girox (#310)
+    try { loadGiroxCredentials(); } catch (_) {}
     // Cargar los porcentajes de reembolso (solo admin general)
     loadRefundTiers();
     // Cargar el reembolso acumulativo de por vida (solo admin general)
@@ -9903,8 +9889,12 @@ async function loadBanksConfigSection() {
     loadFinproCard();       // Finpro (modo + cuentas)
     loadBankRotation();     // rotación automática
     try { loadDniCbuCard(); } catch (_) {} // #1175 (réplica #245): tarjeta 🪪 CBU por DNI (solo admin general)
+    // #1176 (owner): todo lo de BANCO / CBU vive acá, no en COMANDOS
+    try { loadCBUConfigOnly(); } catch (_) {} // 💳 datos de pago que ve el cliente
+    try { loadHgcashConfig(); } catch (_) {}  // 🏦 banco automático hgcash + reenvío de avisos + movimientos + saldo
+    try { loadBankOutage(); } catch (_) {}    // 🏦 banco con fallas + historial (#442/#444)
 }
-// El CBU que ve el cliente vive en ⚙️ Configuración: se refresca ahí si está a la vista (cambia al rotar la cuenta en uso).
+// El CBU que ve el cliente vive en 🏛️ Bancos — Configuración (#1176): se refresca si está a la vista (cambia al rotar la cuenta en uso).
 async function loadCBUConfigOnly() {
     try {
         if (!document.getElementById('cbuBank')) return;
@@ -10002,8 +9992,7 @@ async function loadHgcashConfig() {
         loadHgcashBalance();
         startHgcashLive();
         loadHgcashCredentials(); // #320
-        try { loadGiroxCredentials(); } catch (_) {} // #310
-        loadHgcashFanout(); // #326
+        loadHgcashFanout(); // #326 (la API de 1girox, #310, se carga desde COMANDOS: loadCBUConfig)
         const j = await r.json();
         const c = j.config || {};
         const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
@@ -10128,7 +10117,7 @@ async function loadHgcashBalance() {
 }
 
 function _hgcashPanelVisible() {
-    const sec = document.getElementById('commandsSection');
+    const sec = document.getElementById('banksConfigSection'); // #1176: los movimientos viven en 🏛️ Bancos — Configuración
     const panel = document.getElementById('hgcashMovementsPanel');
     return !!(sec && sec.classList.contains('active') && panel && panel.style.display !== 'none');
 }
@@ -20198,11 +20187,9 @@ window.gsLoad = gsLoad; window.gsSelect = gsSelect; window.gsSend = gsSend; wind
 // cada uno con tarjeta propia (franja de color a la izquierda, icono, título grande y descripción completa) y un índice de
 // chips arriba para saltar al sector. Siguen plegables con un clic en la cabecera.
 const CMD_ACC_DESC = [
-    [/banco con fallas/i, 'Alerta de retiros pausados: manual o automática al fallar pagos; aviso al normalizarse', '🏦', '#b45309'],
     [/registro de clientes/i, 'Tilde: registro con SMS (usuario, clave, teléfono) o entrada rápida sólo con el nombre', '👤', '#0ea5e9'],
     [/bonos autom/i, '% de la primera carga, "servicio completo", tope de bonos, extra por instalar, carga mínima, retiro mínimo y SMS en retiros', '🎁', '#e60023'],
     [/comandos personalizados/i, 'Mensajes automáticos del sistema (/sys_*) y respuestas rápidas del chat', '💬', '#6366f1'],
-    [/configuraci[oó]n cbu/i, 'CBU, alias, titular y banco que se le manda al cliente', '🏦', '#0a7a3e'],
     [/c[oó]digo de bienvenida/i, 'Códigos de bono para la comunidad de Telegram', '🎟️', '#b45309'],
     [/comunidad/i, 'Links del canal de Telegram y etiquetas de comunidad', '📣', '#0ea5e9'],
     [/rangos de reembolso/i, 'Diario, semanal y mensual: % por rango y mínimos para cobrar', '💸', '#16a34a'],
@@ -20210,8 +20197,8 @@ const CMD_ACC_DESC = [
     [/acumulativo/i, 'Reembolso acumulativo de por vida (%)', '📈', '#0891b2'],
     [/niveles vip/i, 'Escalera de 19 niveles: umbrales, bonos al subir y rakeback', '👑', '#d4af37'],
     [/fueguito/i, 'Premios de la racha diaria y mínimo de cargas entre rachas', '🔥', '#f97316'],
-    [/movimientos del banco/i, 'Transferencias recibidas por hgcash y su estado de carga', '🧾', '#64748b'],
-    [/banco autom/i, 'hgcash (sombra / auto), API de 1girox, credenciales y reenvío de avisos', '⚡', '#0f766e']
+    // #1176: banco con fallas, CBU, banco automático y movimientos pasaron a 🏛️ Bancos — Configuración
+    [/api de 1girox/i, 'Base URL y API key de la Partner API de 1girox (altas, cargas, retiros y casino) + diagnóstico', '🎰', '#0f766e']
 ];
 let _cmdAccDone = false;
 function initCommandsAccordion() {
@@ -20223,7 +20210,7 @@ function initCommandsAccordion() {
     panels.forEach(function (panel) {
         let cur = null;
         Array.from(panel.children).forEach(function (el) {
-            const self = el.id === 'installBonusPctForm' || el.id === 'hgcashMovementsPanel' || el.id === 'registrationModeForm' || el.id === 'bankOutageForm'; // #421/#442
+            const self = el.id === 'installBonusPctForm' || el.id === 'registrationModeForm'; // #421 (#1176: movimientos y banco con fallas pasaron a 🏛️ Bancos — Configuración)
             if (self) { groups.push({ head: el, body: [], self: true }); cur = null; return; }
             if (el.classList.contains('panel-subheader')) { cur = { head: el, body: [], self: false }; groups.push(cur); return; }
             if (cur) cur.body.push(el);

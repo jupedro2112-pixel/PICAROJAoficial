@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-04** (#1171)
+> **Última actualización: 2026-12-15** (#1176)
 
 ## Sesión 2026-11-09
 
@@ -15943,6 +15943,33 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
   es idéntica a `main` (incluido el pedido a la IA). **NO probado:** navegador real, Finpro de punta a punta, base / banco / IA reales.
 - **Para prender:** COMANDOS → 🪪 CBU por DNI (dueño del panel): cargar la cuenta especial como cuenta secundaria en Cierres → Cuentas del
   cierre, completar rango + CBU + titular + banco + documentos nuestros, tildar "Activar".
+
+### 1176. Todo lo de BANCO / CBU pasa a 🏛️ Bancos — Configuración — panel v334
+- **Pedido del owner (2026-12-15):** "quiero que todo lo que sea BANCO, CBU, etc. se active desde BANCOS CONFIGURACION y no desde COMANDOS,
+  así está todo separado correctamente" / "quiero que todo esté en BANCOS CONFIGURACION". Sigue al #1175 (CBU por DNI).
+- **Movido tal cual (HTML con sus comentarios) de COMANDOS a `banksConfigSection`, en este orden:** 💳 Datos de pago que ve el cliente (CBU)
+  (antes "Configuración CBU"; primero, abajo del texto de la sección) → 🪪 CBU por DNI → 🏦 Bancos automáticos → 🟡 hgcash — cuentas →
+  🏦 Banco automático (hgcash) (`hgcashConfigForm`: sombra / auto, ventana, activar + 🔁 Reenviar los avisos de hgcash) → 🔁 Rotación →
+  🟣 Finpro (+ verificar transferencia) → 🏦 Movimientos del banco (`hgcashMovementsPanel`) → 🏦 Banco con fallas (retiros) + 🕘 Historial.
+- **Quedó en COMANDOS:** la 🎰 API de 1girox (`giroxCredBox`) — estaba ADENTRO de la tarjeta del banco automático pero es la plataforma de
+  juego (altas, cargas, retiros, casino), no un banco: ahora tiene su propio sector "🎰 API de 1girox (plataforma de juego)". Los avisos 🆕
+  "🔌 Comprobantes sin API a verificar", "⏳ Retiros en hasta 20 minutos" y "🔁 Cuentas secundarias también por titular" quedaron: son
+  textos informativos que no prenden ni configuran nada (el primero lleva a su sección, el último a Antifraude). Nuevo aviso 🆕 "🏛️ Banco y
+  CBU: todo en Bancos — Configuración" con link.
+- **JS:** `loadBanksConfigSection()` ahora carga también `loadCBUConfigOnly()`, `loadHgcashConfig()` (form + reenvío + movimientos + saldo +
+  refresco en vivo) y `loadBankOutage()`. COMANDOS ya no: `loadCBUConfig()` (nombre viejo, carga las tarjetas que quedan) no lee el CBU y
+  llama `loadGiroxCredentials()` en vez de `loadHgcashConfig()`; `loadInstallBonusPct()` ya no llama `loadBankOutage()`; `loadHgcashConfig()`
+  ya no carga la API de 1girox. `_hgcashPanelVisible()` (refresco en vivo de movimientos / saldo) mira `banksConfigSection`. Acordeón de
+  COMANDOS (`CMD_ACC_DESC` / `initCommandsAccordion`) sin las entradas viejas y con la de la API de 1girox.
+- **Accesos:** Bancos — Configuración es sólo del admin general (menú + `switchSection`). Depositor / withdrawer / cajero no veían COMANDOS
+  (menú `AGENT_SECTIONS`) y las rutas de CBU (POST), hgcash config / reenvío / movimientos / saldo ya eran sólo admin general ⇒ nada
+  cambia para ellos. Única diferencia: `comunidad` veía COMANDOS y podía MIRAR (sin guardar) el CBU y el banco con fallas; ahora no los ve.
+  El server no se tocó (permisos iguales).
+- **Textos:** server (alerta "BANCO AUTOMÁTICO APAGADO", diagnóstico "por qué no carga", log del webhook sin secreto, descripción de
+  `/sys_bank_down`, comentarios) apuntan a 🏛️ Bancos — Configuración. Docs: ARCHITECTURE (sección Bancos y credenciales hgcash), CLAUDE.md.
+- **Tests:** `node scripts/test-dni-cbu.js` → 440 OK (6 nuevos #1176: tarjetas dentro de Bancos una sola vez y fuera de COMANDOS, API de
+  1girox en COMANDOS, orden, cargadores, refresco en vivo, textos del server; SW v334). Todos los `scripts/test-*.js` OK salvo los 3 de
+  siempre, que fallan igual en `main` (`test-server-boot`, `test-sorteos-front`, `test-sorteos-server`). No probado en navegador real.
 
 ### 1175. 🪪 CBU por DNI pasa a 🏛️ Bancos — Configuración (réplica #245 de AUTOREEMBOLSOSjygactivo) — panel v333
 - **Pedido del owner (2026-12-15):** "quiero que todo lo que sea BANCO, CBU, etc. se active desde BANCOS CONFIGURACION así está todo

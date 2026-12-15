@@ -718,8 +718,8 @@ VIPCARGAS con su JWT, y el cliente nunca más necesita conocer su clave del casi
   Transaction + mensaje + SLA. Fallo → se BORRA el HgcashCharge y es reintentable hasta
   3 veces (la reference estable impide que el reintento duplique la carga).
   **Credenciales desde el PANEL (#215, réplica #320 de AUTOGIROXcompartido):** el
-  token de API y el secreto del webhook se pueden cargar en Comandos → Banco
-  automático → card "🔐 Cuenta hgcash conectada" (solo admin general,
+  token de API y el secreto del webhook se pueden cargar en 🏛️ Bancos — Configuración →
+  🟡 hgcash — cuentas (antes Comandos → Banco automático → card "🔐 Cuenta hgcash conectada") (solo admin general,
   `GET/POST/DELETE /api/admin/hgcash/credentials`). Se guardan CIFRADOS (AES-256-GCM,
   clave derivada de `JWT_SECRET`) en `Config['hgcashCredentials']`; cada instancia los
   carga en memoria a los 8 s del arranque y cada 60 s (`_loadHgcashCredentials` →
@@ -2309,7 +2309,14 @@ según la fuente). Usa `_hgActivateAccount` / `_fpActivateAccount`, los mismos c
 
 **Rutas del panel** (todas después de `authMiddleware`): `/api/admin/hgcash/accounts*`, `/api/admin/finpro/{config,accounts*,balance,diag,verify}`,
 `/api/admin/banks`, `/api/admin/bank-provider`, `/api/admin/bank-rotation`, `/api/admin/bank-in-use`. Dueño: ver `OWNER_ONLY_MUTATIONS`.
-**Front:** sección `banksConfigSection` (`loadBanksConfigSection`), barra `bankInUseBar` en ⚡ Cargas automáticas (`loadBankInUse`), cartel del retiro
+**Front:** sección `banksConfigSection` (`loadBanksConfigSection`). Desde #1176 (owner 2026-12-15: "todo lo que sea BANCO, CBU, etc. se active
+desde BANCOS CONFIGURACION") TODO lo de banco / CBU vive ahí, en este orden: 💳 datos de pago que ve el cliente (`cbuBank`…, `loadCBUConfigOnly`;
+antes "Configuración CBU" en COMANDOS) → 🪪 CBU por DNI → 🏦 Bancos automáticos → 🟡 hgcash — cuentas → 🏦 Banco automático (hgcash)
+(`hgcashConfigForm` + reenvío `hgcashFanoutBox`, `loadHgcashConfig`) → 🔁 Rotación → 🟣 Finpro (+ verificar transferencia) → 🏦 Movimientos del
+banco (`hgcashMovementsPanel`; el refresco en vivo `_hgcashPanelVisible` mira `banksConfigSection`) → 🏦 Banco con fallas + historial
+(`bankOutageForm`, `loadBankOutage`). COMANDOS conserva la 🎰 API de 1girox (`giroxCredBox`, la carga `loadCBUConfig`: es la plataforma de
+juego, no un banco) y un aviso 🆕 con link. Sección solo para el admin general (menú + `switchSection`): `comunidad` ya no ve en solo lectura el
+CBU ni el banco con fallas (ningún otro rol veía COMANDOS). Barra `bankInUseBar` en ⚡ Cargas automáticas (`loadBankInUse`), cartel del retiro
 en el chat (`loadPayoutBanner` / `payPayout(id, confirmOtherBank, provider)`).
 **Tests:** `scripts/test-finpro-accounts.js`, `test-finpro-webhook.js`, `test-bank-rotation.js` (recortan bloques reales de server.js por marcadores
 de texto: `const FINPRO_DEFAULTS = `, `async function _banksPayload() {`, `const _finproLastProcessByCvu = `, `const BANK_ROT_DEFAULTS = `…).
