@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-15** (#1177)
+> **Última actualización: 2026-12-15** (#1177b)
 
 ## Sesión 2026-11-09
 
@@ -15943,6 +15943,33 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
   es idéntica a `main` (incluido el pedido a la IA). **NO probado:** navegador real, Finpro de punta a punta, base / banco / IA reales.
 - **Para prender:** COMANDOS → 🪪 CBU por DNI (dueño del panel): cargar la cuenta especial como cuenta secundaria en Cierres → Cuentas del
   cierre, completar rango + CBU + titular + banco + documentos nuestros, tildar "Activar".
+
+### 1177b. 🪪 CBU por DNI — la cuenta ELEGIDA al cargar manda + correcciones de la auditoría independiente del #1177 — panel v337
+- **Auditoría independiente de 155ca5c** (sin hallazgos altos). Corregido:
+  - **M1 (media) — la señal propia de PICAROJA:** la carga a mano pregunta "¿En qué cuenta entró la plata?" (`body.bankAccount`, cuentas del
+    cierre #1001). Ahora `_dniCbuDepositAcct(user, null, null, { reviewId, bankAccount })` la usa. **Orden:** (1) comprobante confirmado con
+    `matchedMovementId` ⇒ no cuenta; (2) el cajero eligió una secundaria ACTIVA de Cuentas del cierre: si su CBU es el de una cuenta especial
+    (`dniCbu.accountByCbu`) ⇒ ESA (segura), aunque se le haya mostrado otra o haya un comprobante de las últimas 24 h; si no es especial ⇒ no
+    cuenta; (3) comprobante confirmado `special_cbu` ⇒ su cuenta (segura); (4) comprobante confirmado (no special_cbu, sin transferencia) con
+    destino reconocible (CBU ≥ 6 dígitos o alias) que NO es especial ⇒ no cuenta (si es especial ⇒ esa); (5) lo de antes (comprobante 24 h >
+    última mostrada > la 1ª). "Cuenta principal", sin elegir, una cuenta inactiva / inexistente o la lista ilegible ⇒ sigue en 3–5. Todo
+    dentro del mismo `try` (nunca frena la carga). Cada cuenta especial tiene que estar en Cierres → Cuentas del cierre con su CBU (la
+    tarjeta ya avisa cuál falta). En el Confirmar de Cargas pendientes `bankAccount` viene derivado (elegido > CBU completo del destino >
+    `_dniCbuReviewAccount`), así que el resultado coincide con la cuenta del cierre que se anota.
+  - **B1:** la carga segura (`{ key, cbu, sure:true }`, casos 2 y 3) NO pasa por `_dniCbuUntagDeposit` aunque consuma una transferencia
+    hgcash pendiente (la plata entró seguro en la especial). `sure` no se guarda en la Transaction.
+  - **B4:** cartel del chat: si `cbuShownCbu` está anotado y esa cuenta ya no está configurada, NO se cae a `accountByKey(cbuShownKey)` (sería
+    una cuenta que el cliente nunca vio): `shown: { gone:true }`, sin últimos 4, y el panel dice "una cuenta que ya no está configurada"
+    (`dniCbu.shownAccount`).
+  - **B5:** `/api/test/deposit` (entorno de prueba con 1girox simulado) pasa `_testDeposit:true` y el handler no marca esas cargas.
+    `/api/admin/deposit` saca los campos con "_", así que un agente no lo puede mandar.
+  - **B2 (solo documentado):** en PICAROJA nada escribe `metadata.movementId` sobre una Transaction ya creada: si el aviso del banco con API
+    llega DESPUÉS de la carga a mano (y no había transferencia pendiente para consumir), esa carga sigue marcada ⇒ cuenta de más (lado seguro:
+    rota antes).
+- **Archivos:** `server.js`, `src/services/dniCbu.js` (`shownAccount`), `public/adminprivado2026/admin.js`, `public/admin-sw.js` (v337),
+  `scripts/test-dni-cbu.js`, docs.
+- **Tests:** `node scripts/test-dni-cbu.js` → 531 OK (21 nuevos, con mutaciones). Todos los `scripts/test-*.js` OK salvo los 3 de siempre
+  (`test-server-boot`, `test-sorteos-front`, `test-sorteos-server`). Sin funciones duplicadas en server.js / admin.js.
 
 ### 1177. 🪪 CBU por DNI — hasta 3 CUENTAS ESPECIALES con tope diario / mensual y rotación (réplica #244 de AUTOREEMBOLSOSjygactivo) — panel v336
 - **Pedido del owner (2026-12-15, en AUTOREEMBOLSOS):** que el CBU especial pueda tener hasta 3 cuentas "como en todos", que roten según lo que

@@ -427,7 +427,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     const routes = {};
     const app = { get: (p2, ...h) => { routes['GET ' + p2] = h; }, post: (p2, ...h) => { routes['POST ' + p2] = h; } };
     const deps = {
-      app, _cfgStrict, Comprobante, _bankAccountForCbu: async (cbu) => { W.acctAsked = (W.acctAsked || []).concat([cbu]); return W.bankAcct ? W.bankAcct(cbu) : ((!W.noAcct && String(cbu).replace(/\D/g, '') === CBU_SP) ? 'acc-especial' : 'main'); } /* por defecto la cuenta especial ESTÁ en Cuentas del cierre; `noAcct` = no está */, _isPanelOwner: (req) => !!(req && req.user && req.user.role === 'admin' && req.user.owner !== false), dniCbu: W.svc || D, getConfig, setConfig, User, BankMovement, Config, Transaction,
+      app, _cfgStrict, Comprobante, _bankAccounts: async () => { W.closeReads = (W.closeReads || 0) + 1; return W.closeAccts || []; } /* #1177b: Cuentas del cierre */, _bankAccountForCbu: async (cbu) => { W.acctAsked = (W.acctAsked || []).concat([cbu]); return W.bankAcct ? W.bankAcct(cbu) : ((!W.noAcct && String(cbu).replace(/\D/g, '') === CBU_SP) ? 'acc-especial' : 'main'); } /* por defecto la cuenta especial ESTÁ en Cuentas del cierre; `noAcct` = no está */, _isPanelOwner: (req) => !!(req && req.user && req.user.role === 'admin' && req.user.owner !== false), dniCbu: W.svc || D, getConfig, setConfig, User, BankMovement, Config, Transaction,
       logger: { info: (m) => W.logs.push(m), warn: (m) => W.logs.push(m), error: (m) => W.logs.push(m), debug() {} },
       _emitAdminOnlyChatNote: async (uid, un, txt) => { W.notes.push([uid, un, txt]); },
       _fpList: () => W.fp, _fpCuitOf: (a) => a.cuit || null, _fpHolderOf: (a) => a.titular || null, _fpAccountCvus: (a) => [a.fromCvu].filter(Boolean), _hgAccounts: W.hg, _digits: (s) => String(s || '').replace(/\D/g, ''),
@@ -1263,7 +1263,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     const bfm = await runBf(mut(admBlock, "if (failed) { if (st)", "if (false) { if (st)"));
     t('mutación (#242d panel): sin ese corte el "Listo" tapa el error → se nota', bfm.toasts.some((x) => /^Listo/.test(x[0])));
   }
-  t('panel: versión del SW del panel v336', /CACHE_VERSION = 'v336'/.test(read('public/admin-sw.js')));
+  t('panel: versión del SW del panel v337', /CACHE_VERSION = 'v337'/.test(read('public/admin-sw.js')));
   // #1176 (owner 2026-12-15): TODO lo de BANCO / CBU en 🏛️ Bancos — Configuración (CBU que ve el cliente, hgcash, reenvío, movimientos, banco con fallas).
   {
     const iBanks = html.indexOf('<section id="banksConfigSection"'), iCmd = html.indexOf('<section id="commandsSection"');
@@ -1485,10 +1485,66 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     { const r2 = await Z.call('GET /api/admin/dni-cbu/user/:userId', { user: as('depositor'), params: { userId: 'u-in' } });
       t('#1177 cartel del chat: dice la cuenta especial que se le mostró', r2.code === 200 && r2.body.card.shown && r2.body.card.shown.n === 2 && r2.body.card.specialLast4 === CBU_S2.slice(-4)); }
 
+    // ---- #1177b (auditoría independiente): la cuenta ELEGIDA al cargar manda; correcciones
+    {
+      const closeAccts = [{ id: 'sec-sp2', name: 'Especial 2', cbu: CBU_S2, active: true }, { id: 'sec-sp1', name: 'Especial 1', cbu: CBU_SP, active: true }, { id: 'sec-fw', name: 'Fiwind', cbu: CBU_ALL, active: true }, { id: 'sec-off', name: 'Vieja', cbu: CBU_S2, active: false }];
+      const mkB = (o) => { const Y = mk3(Object.assign({ closeAccts: JSON.parse(JSON.stringify(closeAccts)) }, o || {})); const yu = Y.W.users.find((u) => u.id === 'u-in'); yu.cbuShownKey = 's1'; yu.cbuShownCbu = CBU_SP; return Y; };
+      let B = mkB(); const bu = () => B.W.users.find((u) => u.id === 'u-in');
+      t('#1177b M1: el cajero eligió la secundaria de la cuenta especial 2 ⇒ va a la 2 (segura) aunque se le haya mostrado la 1', JSON.stringify(await B.X._dniCbuDepositAcct(bu(), null, null, { bankAccount: 'sec-sp2' })) === JSON.stringify({ key: 's2', cbu: CBU_S2, sure: true }));
+      t('#1177b M1: también con el prefijo "sec:" y para un cliente FUERA del rango (la plata entró en la especial)', (await B.X._dniCbuDepositAcct(B.W.users.find((u) => u.id === 'u-out'), null, null, { bankAccount: 'sec:sec-sp2' })).key === 's2');
+      t('#1177b M1: eligió una secundaria que NO es especial ⇒ no cuenta', await B.X._dniCbuDepositAcct(bu(), null, null, { bankAccount: 'sec-fw' }) === null);
+      all('#1177b M1: principal / sin elegir / una cuenta inactiva o inexistente ⇒ lo de antes (la última mostrada)', [
+        JSON.stringify(await B.X._dniCbuDepositAcct(bu(), null, null, { bankAccount: 'main' })) === JSON.stringify({ key: 's1', cbu: CBU_SP }),
+        JSON.stringify(await B.X._dniCbuDepositAcct(bu(), null, null, {})) === JSON.stringify({ key: 's1', cbu: CBU_SP }),
+        JSON.stringify(await B.X._dniCbuDepositAcct(bu(), null, null)) === JSON.stringify({ key: 's1', cbu: CBU_SP }),
+        (await B.X._dniCbuDepositAcct(bu(), null, null, { bankAccount: 'sec-off' })).key === 's1',
+        (await B.X._dniCbuDepositAcct(bu(), null, null, { bankAccount: 'no-existe' })).key === 's1'
+      ]);
+      B = mkB({ comps: [{ id: 'cr1', userId: 'u-in', bankMatchStatus: 'special_cbu', dniCbuAcct: 's1', dniCbuCbu: CBU_SP, createdAt: new Date() }, { id: 'cr2', userId: 'u-in', bankMatchStatus: 'needs_review', matchedMovementId: 'mv-7', createdAt: new Date() }] });
+      t('#1177b M1: la elección del cajero le gana al comprobante de las últimas 24 h', (await B.X._dniCbuDepositAcct(bu(), null, null, { bankAccount: 'sec-sp2' })).key === 's2' && await B.X._dniCbuDepositAcct(bu(), null, null, { bankAccount: 'sec-fw' }) === null);
+      t('#1177b M1: un comprobante confirmado vinculado al banco con API sigue sin contar aunque se elija la especial', await B.X._dniCbuDepositAcct(bu(), null, null, { reviewId: 'cr2', bankAccount: 'sec-sp2' }) === null);
+      t('#1177b M1: confirmar un special_cbu sin elegir cuenta ⇒ SU cuenta, segura', JSON.stringify(await B.X._dniCbuDepositAcct(bu(), null, null, { reviewId: 'cr1' })) === JSON.stringify({ key: 's1', cbu: CBU_SP, sure: true }));
+      B = mkB({ closeReads: 0 }); B.W.closeAccts = null;
+      t('#1177b M1: si no se pueden leer las cuentas del cierre (lista vacía) ⇒ lo de antes, nunca error', (await B.X._dniCbuDepositAcct(bu(), null, null, { bankAccount: 'sec-sp2' })).key === 's1');
+      B = mkB({ comps: [{ id: 'cn1', userId: 'u-in', bankMatchStatus: 'none', destCbu: CBU_ALL, createdAt: new Date() }, { id: 'cn2', userId: 'u-in', bankMatchStatus: 'none', destCbu: 'todos.alias', createdAt: new Date() }, { id: 'cn3', userId: 'u-in', bankMatchStatus: 'none', destCbu: '...' + CBU_S2.slice(-8), createdAt: new Date() }, { id: 'cn4', userId: 'u-in', bankMatchStatus: 'none', destCbu: 'x', createdAt: new Date() }] });
+      all('#1177b M1: comprobante confirmado (no special_cbu, sin transferencia) con destino reconocible', [
+        await B.X._dniCbuDepositAcct(bu(), null, null, { reviewId: 'cn1' }) === null,        // CBU de todos ⇒ no cuenta
+        await B.X._dniCbuDepositAcct(bu(), null, null, { reviewId: 'cn2' }) === null,        // alias de otra cuenta ⇒ no cuenta
+        (await B.X._dniCbuDepositAcct(bu(), null, null, { reviewId: 'cn3' })).key === 's2',  // destino = la especial 2 ⇒ esa
+        (await B.X._dniCbuDepositAcct(bu(), null, null, { reviewId: 'cn4' })).key === 's1',  // no se reconoce ⇒ lo de antes
+        !(await B.X._dniCbuDepositAcct(bu(), null, null, { reviewId: 'cn3' })).sure
+      ]);
+      t('mutación (M1): ignorar la cuenta elegida → se nota', await (async () => { const Y = mkB({ src: mut(block, "if (chosenId && chosenId !== 'main') {", "if (false) {") }); return (await Y.X._dniCbuDepositAcct(Y.W.users.find((u) => u.id === 'u-in'), null, null, { bankAccount: 'sec-sp2' })).key !== 's2'; })());
+      t('mutación (M1): una secundaria NO especial cae a lo de antes → se nota', await (async () => { const Y = mkB({ src: mut(block, "return sp ? { key: sp.key, cbu: sp.cbu, sure: true } : null;", "if (sp) return { key: sp.key, cbu: sp.cbu, sure: true };") }); return (await Y.X._dniCbuDepositAcct(Y.W.users.find((u) => u.id === 'u-in'), null, null, { bankAccount: 'sec-fw' })) !== null; })());
+      t('mutación (M1): no mirar el destino del comprobante confirmado → se nota', await (async () => { const Y = mkB({ src: mut(block, "if (rc && rc.bankMatchStatus !== 'special_cbu' && (", "if (false && rc && ("), comps: [{ id: 'cn1', userId: 'u-in', bankMatchStatus: 'none', destCbu: CBU_ALL, createdAt: new Date() }] }); return (await Y.X._dniCbuDepositAcct(Y.W.users.find((u) => u.id === 'u-in'), null, null, { reviewId: 'cn1' })) !== null; })());
+      B = mkB({ userDown: true });
+      t('#1177b M1: con la base caída la carga sigue sin frenarse (null) aunque se haya elegido la especial', await B.X._dniCbuDepositAcct({ id: 'u-in', role: 'user', username: 'x' }, null, null, { bankAccount: 'sec-sp2' }) === null);
+      // B1: segura ⇒ el consumo de una transferencia hgcash no le saca la marca
+      const depR1 = between(srv, 'async function _agentDepositHandler(', '\n}\n');
+      t('#1177b B1: la carga SEGURA en la cuenta especial no pierde la marca por el consumo hgcash', /if \(!_dcDepAcct\.sure\) _hgConsumeP\.then/.test(depR1) && !/dniCbuSure|sure: _dcDepAcct/.test(depR1));
+      t('#1177b B1: "sure" no se guarda en la Transaction (solo clave + CBU)', depR1.includes('_dcDepAcct ? { dniCbuAcct: _dcDepAcct.key, dniCbuCbu: _dcDepAcct.cbu } : {}'));
+      // B5: la carga de prueba del tester no marca y el flag no lo puede mandar un agente
+      t('#1177b B5: /api/test/deposit manda _testDeposit y el handler no marca esas cargas', /description: 'Carga de PRUEBA \(botón test, #708\)', _testDeposit: true/.test(cutRoute("app.post('/api/test/deposit'")) && depR1.includes('(body && body._testDeposit) ? null :'));
+      t('#1177b B5: /api/admin/deposit sigue sacando los campos con "_" (un agente no puede mandar _testDeposit)', /for \(const k of Object\.keys\(req\.body \|\| \{\}\)\) if \(k\[0\] !== '_'\) _b\[k\] = req\.body\[k\];/.test(cutRoute("app.post('/api/admin/deposit'")));
+      // B4: cartel del chat con una cuenta mostrada que ya no está
+      all('#1177b B4: dniCbu.shownAccount', [
+        D.shownAccount(C, CBU_S2, 's1').acct.key === 's2',
+        D.shownAccount(C, CBU_HG, 's1').gone === true && !D.shownAccount(C, CBU_HG, 's1').acct,
+        D.shownAccount(C, null, 's3').acct.key === 's3',
+        D.shownAccount(C, null, 's9').gone === true,
+        D.shownAccount(C, null, null) === null
+      ]);
+      B = mk3(); Object.assign(B.W.users.find((u) => u.id === 'u-in'), { cbuShownKey: 's1', cbuShownCbu: CBU_HG, cbuShownAt: new Date() });
+      { const r3 = await B.call('GET /api/admin/dni-cbu/user/:userId', { user: as('depositor'), params: { userId: 'u-in' } });
+        t('#1177b B4: la cuenta mostrada ya no está configurada ⇒ "gone", sin la cuenta que hoy ocupa su fila ni sus últimos 4', r3.code === 200 && r3.body.card.shown && r3.body.card.shown.gone === true && r3.body.card.shown.n === undefined && r3.body.card.specialLast4 === null); }
+      t('mutación (B4): volver a caer en la clave → se nota', await (async () => { const Y = mk3({ svc: loadSvc(mut(svcSrc, "return a ? { acct: a } : { gone: true }; }\n  if (typeof shownKey", "if (a) return { acct: a }; }\n  if (typeof shownKey")) }); Object.assign(Y.W.users.find((u) => u.id === 'u-in'), { cbuShownKey: 's1', cbuShownCbu: CBU_HG }); const r4 = await Y.call('GET /api/admin/dni-cbu/user/:userId', { user: as('depositor'), params: { userId: 'u-in' } }); return !(r4.body.card.shown && r4.body.card.shown.gone); })());
+      t('#1177b B4: el panel dice "ya no está configurada" en el cartel', /c\.shown\.gone \? 'una cuenta que ya no está configurada'/.test(adm) && /c\.shown && c\.shown\.gone\) \? 'una cuenta especial que ya no está configurada'/.test(adm));
+    }
+
     // enganches en el resto del server
     const depR = between(srv, 'async function _agentDepositHandler(', '\n}\n');
-    t('#1177 enganche: la carga manual (_agentDepositHandler) pregunta a qué cuenta especial va ANTES de crear la Transaction y la anota (clave + CBU)', depR.indexOf('const _dcDepAcct = await _dniCbuDepositAcct(user, null, null, { reviewId: body && body._fromReviewId });') > 0 && depR.indexOf('_dcDepAcct ? { dniCbuAcct: _dcDepAcct.key, dniCbuCbu: _dcDepAcct.cbu } : {}') > depR.indexOf('const _dcDepAcct') && depR.indexOf('const _dcDepAcct') < depR.indexOf("type: 'deposit',"));
-    t('#1177 enganche: la memoria se invalida DESPUÉS de crear la Transaction y la carga que consumió una transferencia hgcash pierde la marca', depR.indexOf('_dniCbuUsageTouch();') > depR.indexOf("type: 'deposit',") && /const _hgConsumeP = hgcashConsumeOnManualDeposit\(/.test(depR) && /_hgConsumeP\.then\(\(hit\) => \(hit === true \? _dniCbuUntagDeposit\(_depTxId\) : null\)\)\.catch\(\(\) => \{\}\);/.test(depR) && !/_dniCbuUsageCache\.(at|freshUntil) = 0/.test(between(block, 'async function _dniCbuDepositAcct(', '\n}\n')));
+    t('#1177 enganche: la carga manual (_agentDepositHandler) pregunta a qué cuenta especial va ANTES de crear la Transaction y la anota (clave + CBU)', depR.indexOf('const _dcDepAcct = (body && body._testDeposit) ? null : await _dniCbuDepositAcct(user, null, null, { reviewId: body && body._fromReviewId, bankAccount: body && body.bankAccount });') > 0 && depR.indexOf('_dcDepAcct ? { dniCbuAcct: _dcDepAcct.key, dniCbuCbu: _dcDepAcct.cbu } : {}') > depR.indexOf('const _dcDepAcct') && depR.indexOf('const _dcDepAcct') < depR.indexOf("type: 'deposit',"));
+    t('#1177 enganche: la memoria se invalida DESPUÉS de crear la Transaction y la carga que consumió una transferencia hgcash pierde la marca', depR.indexOf('_dniCbuUsageTouch();') > depR.indexOf("type: 'deposit',") && /const _hgConsumeP = hgcashConsumeOnManualDeposit\(/.test(depR) && /if \(!_dcDepAcct\.sure\) _hgConsumeP\.then\(\(hit\) => \(hit === true \? _dniCbuUntagDeposit\(_depTxId\) : null\)\)\.catch\(\(\) => \{\}\);/.test(depR) && !/_dniCbuUsageCache\.(at|freshUntil) = 0/.test(between(block, 'async function _dniCbuDepositAcct(', '\n}\n')));
     t('#1177 enganche: "Cargas pendientes" y la carga de prueba siguen pasando por el MISMO handler (no hay otra carga a mano que marcar)', (srv.match(/_agentDepositHandler\(/g) || []).length === 4);
     t('#1177 enganche: el comprobante al especial guarda a qué cuenta fue', /bankMatchStatus: 'special_cbu', toApiBank: false, \.\.\.\(_dcAcct \? \{ dniCbuAcct: _dcAcct, dniCbuCbu: _dcAcctCbu \} : \{\}\)/.test(srv));
     t('#1177 modelos: Transaction con índice PARCIAL por la marca; Comprobante.dniCbuAcct sin default', /'metadata\.dniCbuAcct': 1, timestamp: 1 \}, \{ name: 'dniCbuAcct_ts', partialFilterExpression/.test(read('src/models/Transaction.js')) && /dniCbuAcct: \{ type: String \}/.test(read('src/models/Comprobante.js')));

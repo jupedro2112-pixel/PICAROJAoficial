@@ -7320,6 +7320,15 @@ async function _dniCbuUsageRead(b) {
  * PICAROJA: la carga a mano no declara origen (`origin` null) ni elige una transferencia de la bandeja. `opts.reviewId` = el
  * comprobante que se está confirmando en "Cargas pendientes": si está vinculado a una transferencia del banco con API
  * (`matchedMovementId`) NO cuenta; si es `special_cbu`, manda SU cuenta (aunque tenga más de 24 h o no sea el último).
+ * #1177b (auditoría M1) `opts.bankAccount` = la respuesta a "¿En qué cuenta entró la plata?" (cuenta del cierre, #1001). ORDEN:
+ *   1. comprobante confirmado vinculado a una transferencia del banco con API ⇒ null;
+ *   2. la cuenta ELEGIDA es una secundaria activa de Cuentas del cierre: si su CBU es el de una cuenta especial ⇒ ESA (segura);
+ *      si no ⇒ null (la plata entró en otra cuenta);
+ *   3. el comprobante confirmado es `special_cbu` ⇒ su cuenta (segura);
+ *   4. el comprobante confirmado muestra un destino reconocible (CBU / alias) que NO es especial ⇒ null; si es especial ⇒ esa;
+ *   5. lo de antes (`dniCbu.attributeDeposit`: comprobante de las últimas 24 h > la última mostrada > la 1ª).
+ * "Cuenta principal" / sin elegir / una cuenta que ya no está activa ⇒ sigue en 3–5. `sure:true` = la plata entró en esa cuenta
+ * especial sin duda (2 y 3): `_dniCbuUntagDeposit` no se le aplica aunque la carga consuma una transferencia hgcash.
  */
 async function _dniCbuDepositAcct(user, origin, movementId, opts) {
   try {
@@ -7330,10 +7339,28 @@ async function _dniCbuDepositAcct(user, origin, movementId, opts) {
     const [u, comp, rc] = await Promise.all([
       User.findOne({ id: user.id }).select('id role +dni +dniSource +cbuMode +cbuShownKey +cbuShownCbu').lean().maxTimeMS(5000),
       Comprobante.findOne({ userId: user.id, bankMatchStatus: 'special_cbu', dniCbuAcct: { $exists: true }, createdAt: { $gte: new Date(Date.now() - dniCbu.ATTR_COMP_MS) } }).sort({ createdAt: -1 }).select('dniCbuAcct dniCbuCbu').lean().maxTimeMS(5000),
-      reviewId ? Comprobante.findOne({ id: reviewId, userId: user.id }).select('id matchedMovementId bankMatchStatus dniCbuAcct dniCbuCbu').lean().maxTimeMS(5000) : null
+      reviewId ? Comprobante.findOne({ id: reviewId, userId: user.id }).select('id matchedMovementId bankMatchStatus dniCbuAcct dniCbuCbu destCbu').lean().maxTimeMS(5000) : null
     ]);
     if (rc && rc.matchedMovementId) return null; // la plata entró por un banco con API
-    const cc = (rc && rc.bankMatchStatus === 'special_cbu' && rc.dniCbuAcct) ? rc : comp;
+    // #1177b: la cuenta que eligió el cajero (misma lectura que `_normBankAccount`: 'main' / vacío / inactiva ⇒ principal).
+    const chosenId = String((opts && opts.bankAccount) || 'main').replace(/^sec:/, '');
+    if (chosenId && chosenId !== 'main') {
+      const sec = (await _bankAccounts()).find((x) => x.id === chosenId && x.active !== false);
+      if (sec) {
+        const sp = dniCbu.accountByCbu(cfg, sec.cbu);
+        return sp ? { key: sp.key, cbu: sp.cbu, sure: true } : null; // eligió una secundaria que no es especial ⇒ no cuenta
+      }
+    }
+    if (rc && rc.bankMatchStatus === 'special_cbu' && rc.dniCbuAcct) {
+      const a0 = rc.dniCbuCbu ? dniCbu.accountByCbu(cfg, rc.dniCbuCbu) : dniCbu.accountByKey(cfg, rc.dniCbuAcct);
+      return a0 ? { key: a0.key, cbu: a0.cbu, sure: true } : null;
+    }
+    let cc = comp;
+    if (rc && rc.bankMatchStatus !== 'special_cbu' && (_digits(rc.destCbu).length >= 6 || dniCbu.normAlias(rc.destCbu))) {
+      const hit = dniCbu.destSpecialAccount(rc.destCbu, cfg);
+      if (!hit) return null; // el comprobante que se confirma muestra otra cuenta (no especial)
+      cc = { dniCbuAcct: hit.key, dniCbuCbu: null };
+    }
     const key = dniCbu.attributeDeposit({ cfg, origin, movementId: null, compKey: cc && cc.dniCbuAcct, compCbu: cc && cc.dniCbuCbu, special: !!(u && dniCbu.decide(u, cfg)), shownKey: u && u.cbuShownKey, shownCbu: u && u.cbuShownCbu });
     const a = key ? dniCbu.accountByKey(cfg, key) : null;
     if (!a) return null;
@@ -7799,8 +7826,15 @@ async function _dniCbuUserCard(userId, role) {
     other: u.dniOther ? { dni: u.dniOther, source: u.dniOtherSource || null, at: u.dniOtherAt || null, count: u.dniOtherCount || 1 } : null,
     range: cfg.complete ? { desde: cfg.desde, hasta: cfg.hasta } : null,
     // #1177: la cuenta especial que se le mostró por última vez (si ya no existe, la primera sin pausar)
-    specialLast4: (() => { const a = dniCbu.accountByCbu(cfg, u.cbuShownCbu) || dniCbu.accountByKey(cfg, u.cbuShownKey); return a ? a.cbu.slice(-4) : (cfg.cbu ? cfg.cbu.slice(-4) : null); })(),
-    shown: (() => { const a = dniCbu.accountByCbu(cfg, u.cbuShownCbu) || dniCbu.accountByKey(cfg, u.cbuShownKey); return a ? { key: a.key, n: Number(a.key.slice(1)), last4: a.cbu.slice(-4), at: u.cbuShownAt || null } : null; })(),
+    // #1177b (auditoría B4): con CBU anotado manda el CBU; si esa cuenta ya no está configurada NO se muestra la que hoy ocupa su
+    // fila (el cliente no la vio): `shown.gone` y sin últimos 4.
+    ...(() => {
+      const sh = dniCbu.shownAccount(cfg, u.cbuShownCbu, u.cbuShownKey), a = sh && sh.acct;
+      return {
+        specialLast4: a ? a.cbu.slice(-4) : ((sh && sh.gone) ? null : (cfg.cbu ? cfg.cbu.slice(-4) : null)),
+        shown: a ? { key: a.key, n: Number(a.key.slice(1)), last4: a.cbu.slice(-4), at: u.cbuShownAt || null } : ((sh && sh.gone) ? { gone: true, at: u.cbuShownAt || null } : null)
+      };
+    })(),
     can: { mode: dniCbu.canSetMode(role), admin: dniCbu.canAdmin(role) }
   };
 }
@@ -15339,7 +15373,8 @@ async function _agentDepositHandler(req, res, body) {
       // #1177 (réplica #244): ¿esta carga entró por una cuenta ESPECIAL del CBU por DNI? (cuenta para su tope y la rotación). Nunca
       // frena ni tira. Acá no hay origen declarado (null); lo del banco con API queda afuera por el comprobante confirmado y por
       // `_dniCbuUntagDeposit` (más abajo).
-      const _dcDepAcct = await _dniCbuDepositAcct(user, null, null, { reviewId: body && body._fromReviewId });
+      // #1177b: la cuenta elegida en "¿En qué cuenta entró la plata?" manda; la carga de PRUEBA del tester (`_testDeposit`) nunca cuenta.
+      const _dcDepAcct = (body && body._testDeposit) ? null : await _dniCbuDepositAcct(user, null, null, { reviewId: body && body._fromReviewId, bankAccount: body && body.bankAccount });
       // Transaction de la carga principal. El campo bonus refleja lo que se
       // acreditó realmente, no lo que se pidió: si el bonus falló queda en 0.
       // Esto mantiene la consistencia con la Transaction tipo 'bonus' separada
@@ -15373,7 +15408,8 @@ async function _agentDepositHandler(req, res, body) {
       if (_dcDepAcct) { // #1177: la próxima decisión relee lo cargado (ya con esta carga)…
         _dniCbuUsageTouch();
         // …y si la carga consumió una transferencia hgcash pendiente (la plata entró por el banco con API), deja de contar.
-        _hgConsumeP.then((hit) => (hit === true ? _dniCbuUntagDeposit(_depTxId) : null)).catch(() => {});
+        // #1177b: salvo que la plata entró SEGURO en la cuenta especial (la eligió el cajero o es un comprobante special_cbu).
+        if (!_dcDepAcct.sure) _hgConsumeP.then((hit) => (hit === true ? _dniCbuUntagDeposit(_depTxId) : null)).catch(() => {});
       }
 
       // Registrar bonificación como transacción separada solo si fue acreditada correctamente en JUGAYGANA
@@ -26717,7 +26753,7 @@ app.post('/api/test/deposit', authMiddleware, async (req, res) => {
   const amount = Math.round(Number(req.body && req.body.amount) || 5000);
   if (!(amount >= 500 && amount <= 500000)) return res.status(400).json({ error: 'Monto de prueba entre $500 y $500.000' });
   const fakeReq = { user: { userId: req.user.userId, username: req.user.username + ' (test)', role: 'admin' }, body: {} };
-  return _agentDepositHandler(fakeReq, res, { userId: req.user.userId, amount, description: 'Carga de PRUEBA (botón test, #708)' });
+  return _agentDepositHandler(fakeReq, res, { userId: req.user.userId, amount, description: 'Carga de PRUEBA (botón test, #708)', _testDeposit: true /* #1177b: no cuenta para el tope del CBU por DNI */ });
 });
 // #714: RETIRO de prueba del tester: mismo handler que el retiro real (lock, saldo, PendingPayout, mensajes, confirmación de pagos)
 // con datos bancarios ficticios y sin teléfono/SMS. En producción no existe (404).

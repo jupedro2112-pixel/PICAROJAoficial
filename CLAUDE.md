@@ -279,7 +279,9 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
   `s1`–`s3`) con tope diario / mensual que rotan (`dniCbu.pickAccount`, sin estado); lo cargado sale de las cargas a mano marcadas con
   `_dniCbuDepositAcct` (`metadata.dniCbuAcct` / `dniCbuCbu`, antes del `Transaction.create`, nunca frena la carga): hoy todo pasa por
   `_agentDepositHandler`; **un flujo NUEVO de carga a mano que no use ese handler tiene que marcar su Transaction con `_dniCbuDepositAcct`**.
-  Test: `node scripts/test-dni-cbu.js`.
+  **#1177b: la cuenta elegida en "¿En qué cuenta entró la plata?" manda** (pasarla en `opts.bankAccount`): secundaria con CBU especial ⇒ esa
+  (segura: no se le saca la marca por el consumo hgcash), secundaria no especial ⇒ no cuenta; principal ⇒ comprobante / última mostrada. Una
+  carga de prueba no se marca (`_testDeposit`). Test: `node scripts/test-dni-cbu.js`.
 - **Listas por URL del `adminMiddleware` (#1173c / #1173d):** `OWNER_ONLY_MUTATIONS` / `STAFF_DENY_MUTATIONS` se comparan contra
   `_authzPath(req)` (= `baseUrl + path`, lo que Express usó para RUTEAR), nunca contra el texto de `req.originalUrl`: con `#x`, una URL
   absoluta o una barra invertida el texto no coincidía y Express atendía la ruta igual (un admin que no era el dueño cambiaba el CBU de todos).

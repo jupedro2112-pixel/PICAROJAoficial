@@ -2526,11 +2526,17 @@ elige SIN estado la primera sin pausar que no llegó al tope; `_cbuForUser` la m
 `cbuShownAt` (select:false, sin esperar, condicional). **Lo cargado:** `_dniCbuDepositAcct(user, null, null, { reviewId })` en
 `_agentDepositHandler` (la ÚNICA carga a mano: la usan `/api/admin/deposit`, el Confirmar de "Cargas pendientes" y la carga de prueba), ANTES del
 `Transaction.create`, marca `metadata.dniCbuAcct` + `dniCbuCbu`. Acá la carga a mano no declara origen (pregunta "¿En qué cuenta entró la
-plata?", que de fábrica dice principal) ⇒ origen null. A qué cuenta, siempre por CBU: el comprobante confirmado si es `special_cbu` (aunque tenga
-más de 24 h) > el comprobante especial reciente (24 h) del cliente > la última cuenta mostrada (solo si le corresponde el especial) > la primera.
-NO marca: el comprobante confirmado vinculado a una transferencia del banco con API (`matchedMovementId`), staff, llave apagada. Después del
-create: `_dniCbuUsageTouch()` y, si `hgcashConsumeOnManualDeposit` consumió una transferencia hgcash pendiente (la plata entró por el banco con
-API), `_dniCbuUntagDeposit(txId)` le saca la marca (`metadata.dniCbuSkip:'hgcash'`). `_dniCbuUsage` agrega hoy / mes ARGENTINO
+plata?", que de fábrica dice principal) ⇒ origen null. **A qué cuenta (#1177b, en este orden, siempre por CBU):** (1) comprobante confirmado
+vinculado a una transferencia del banco con API (`matchedMovementId`) ⇒ no marca; (2) la cuenta ELEGIDA en "¿En qué cuenta entró la plata?"
+(`opts.bankAccount`) es una secundaria activa de Cuentas del cierre: si su CBU es el de una cuenta especial ⇒ esa (segura), si no ⇒ no marca;
+(3) comprobante confirmado `special_cbu` (aunque tenga más de 24 h) ⇒ su cuenta (segura); (4) comprobante confirmado con destino reconocible
+(CBU ≥ 6 dígitos / alias) que no es especial ⇒ no marca (si es especial ⇒ esa); (5) comprobante especial reciente (24 h) del cliente > la última
+cuenta mostrada (solo si le corresponde el especial) > la primera. Principal / sin elegir / cuenta inactiva ⇒ sigue en 3–5. Tampoco marca: staff,
+llave apagada, la carga de prueba del tester (`body._testDeposit`, la pone solo `/api/test/deposit`). Después del create:
+`_dniCbuUsageTouch()` y, si la marca NO es segura (`!_dcDepAcct.sure`) y `hgcashConsumeOnManualDeposit` consumió una transferencia hgcash
+pendiente (la plata entró por el banco con API), `_dniCbuUntagDeposit(txId)` le saca la marca (`metadata.dniCbuSkip:'hgcash'`). **Límite (B2):**
+acá nada escribe `metadata.movementId` sobre una Transaction ya creada: un aviso del banco con API que llega DESPUÉS de la carga a mano (sin
+transferencia pendiente que consumir) no le saca la marca ⇒ cuenta de más (lado seguro: rota antes). `_dniCbuUsage` agrega hoy / mes ARGENTINO
 (`dniCbu.artBounds`) las marcadas `type:'deposit'`, sin `failed` / `cancelled` y sin `metadata.movementId` (índice parcial `dniCbuAcct_ts`);
 `usageForCfg` las asigna a cada cuenta por su CBU (cambiar el CBU de una fila arranca de cero). Memoria 20 s (con generación), una lectura a la
 vez, 5 s sin reintentar tras un fallo; sin lectura ⇒ la primera cuenta. **Cierre:** `_dniCbuReviewAccount(c)` usa el CBU anotado en el comprobante
@@ -2553,7 +2559,7 @@ recortada en `?` y `#`, #1173c).
 **Privacidad.** DNI nunca a la app, a publicistas, a webhooks salientes, a logs en claro (`maskDni`) ni a notas del chat. `StaffAudit` tapa
 `dni` / `ownDocs` (`_AUDIT_SECRET_RX`). `comunidad` y publicistas no ven cartel, distintivo ni rutas.
 
-**Panel.** Tarjeta 🪪 en 🏛️ Bancos — Configuración (`dniCbuForm`, solo admin general, guarda el dueño; la carga `loadBanksConfigSection()` — #1175, réplica #245: antes estaba en COMANDOS, que ahora solo conserva el aviso 🆕 con su estado vía `loadDniCbuNewState()`), 3 filas de cuentas especiales con lo cargado hoy / mes y cuál está 🟢 EN USO (#1177), cartel `chatDniCbuBanner` en el chat (dice qué cuenta especial se le mostró) y distintivo en
+**Panel.** Tarjeta 🪪 en 🏛️ Bancos — Configuración (`dniCbuForm`, solo admin general, guarda el dueño; la carga `loadBanksConfigSection()` — #1175, réplica #245: antes estaba en COMANDOS, que ahora solo conserva el aviso 🆕 con su estado vía `loadDniCbuNewState()`), 3 filas de cuentas especiales con lo cargado hoy / mes y cuál está 🟢 EN USO (#1177), cartel `chatDniCbuBanner` en el chat (dice qué cuenta especial se le mostró; si esa cuenta ya no está configurada dice eso — `dniCbu.shownAccount`, nunca la que hoy ocupa su fila, #1177b) y distintivo en
 Usuarios (`cbuSpecial`, lo agrega `_dniCbuDecorateUsers` solo con la función activa). Botones por `data-dc-*`, nada del cliente en un `onclick`.
 
 **Trampa (#1177):** un flujo NUEVO de carga a mano que pueda recibir plata de una cuenta especial tiene que pasar por `_agentDepositHandler` o

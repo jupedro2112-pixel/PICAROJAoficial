@@ -399,6 +399,17 @@ function accountByKey(cfg, key) {
 }
 
 /**
+ * #1177b (auditoría B4) La cuenta especial que se le mostró por última vez a un cliente, para el cartel del chat. Si hay CBU
+ * anotado (`shownCbu`) manda SOLO el CBU: si esa cuenta ya no está configurada devuelve { gone:true } (nunca la cuenta que hoy
+ * ocupa esa fila: el cliente no la vio). Sin CBU anotado (registros viejos) se busca por la clave. Sin registro ⇒ null.
+ */
+function shownAccount(cfg, shownCbu, shownKey) {
+  if (typeof shownCbu === 'string' && shownCbu) { const a = accountByCbu(cfg, shownCbu); return a ? { acct: a } : { gone: true }; }
+  if (typeof shownKey === 'string' && shownKey) { const a = accountByKey(cfg, shownKey); return a ? { acct: a } : { gone: true }; }
+  return null;
+}
+
+/**
  * ¿A qué cuenta especial va una carga MANUAL ya acreditada? Devuelve la clave ('s1'…) o null (no cuenta para ningún tope).
  *  · Elegida desde la bandeja (`movementId`) u origen 'hgcash' ⇒ null (la plata entró por un banco con API).
  *  · Comprobante reciente del cliente hacia una cuenta especial ⇒ esa cuenta (lo que transfirió de verdad). Se busca por el CBU
@@ -701,7 +712,7 @@ function canAdmin(role) { return ROLES_ADMIN.includes(role); }
 module.exports = {
   PERSON_PREFIXES, DNI_MIN, DNI_MAX, SOURCE_RANK, CBU_MODES, SHARED_MAX, OWN_DOCS_MAX, OTHER_ALERT_AT, FP_COELSA_MARK, coelsaMark, nameLike, accountIn,
   FP_ORIGIN_KEYS, FP_GENERIC_KEYS, LINK_SOURCES, LINK_STATES, ROLES_VIEW, ROLES_MODE, ROLES_ADMIN,
-  cuitCheckOk, dniFromIdDoc, maskDni, inRange, validateCbu, normAlias, parseConfig, normalizeConfig,
+  cuitCheckOk, dniFromIdDoc, maskDni, inRange, validateCbu, normAlias, parseConfig, normalizeConfig, shownAccount,
   decide, planApply, ownDocSet, isOwnDoc, rawDocFromMovement, docFromMovement, docFromComprobante, destIsSpecial,
   canView, canSetMode, canAdmin,
   // #244 varias cuentas especiales con tope y rotación

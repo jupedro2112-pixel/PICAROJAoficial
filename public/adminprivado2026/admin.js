@@ -7330,7 +7330,7 @@ function _dniCbuBannerHtml(c) {
     const why = c.why === 'manual' ? 'asignado A MANO' : 'su DNI entra en el rango';
     const head = c.special
         ? `<div data-dc-toggle="1" style="padding:10px 14px;background:linear-gradient(90deg,#d2691e 0%,#8a3d00 100%);color:#fff;font-size:13px;border-bottom:1px solid #6e3000;cursor:pointer;user-select:none;">`
-          + `<strong>🏦 CBU ESPECIAL</strong> — ${why}. Este cliente transfiere a la cuenta especial${c.shown ? ' ' + Number(c.shown.n) : ''}${c.specialLast4 ? ' (…' + escapeHtml(c.specialLast4) + ')' : ''}: buscá la plata AHÍ y confirmá su comprobante en &quot;Cargas pendientes&quot; (queda anotado en esa cuenta) <span style="float:right">▸</span></div>`
+          + `<strong>🏦 CBU ESPECIAL</strong> — ${why}. Este cliente transfiere a ${(c.shown && c.shown.gone) ? 'una cuenta especial que ya no está configurada' : 'la cuenta especial' + (c.shown ? ' ' + Number(c.shown.n) : '') + (c.specialLast4 ? ' (…' + escapeHtml(c.specialLast4) + ')' : '')}: buscá la plata AHÍ y confirmá su comprobante en &quot;Cargas pendientes&quot; (queda anotado en esa cuenta) <span style="float:right">▸</span></div>`
         : `<div data-dc-toggle="1" style="padding:5px 14px;background:var(--p-surface, rgba(255,255,255,.04));color:var(--p-muted, #9ab);font-size:11.5px;border-bottom:1px solid var(--p-border, rgba(255,255,255,.06));cursor:pointer;user-select:none;">`
           + `🏦 CBU de todos${c.mode === 'normal' ? ' (asignado a mano)' : ''} · DNI ${c.dni ? escapeHtml(_dniFmt(c.dni)) : 'todavía no identificado'} <span style="float:right">▸</span></div>`;
     const rows = [];
@@ -7338,7 +7338,7 @@ function _dniCbuBannerHtml(c) {
     if (c.range) rows.push(`<div style="margin-top:3px;opacity:.9;">Rango del CBU especial: ${escapeHtml(_dniFmt(c.range.desde))} a ${escapeHtml(_dniFmt(c.range.hasta))}${c.dni ? (c.inRange ? ' → <strong>entra</strong>' : ' → no entra') : ''}</div>`);
     if (c.other) rows.push(`<div style="margin-top:3px;color:#ffd27a;">⚠️ También llegó OTRO documento: ${escapeHtml(_dniFmt(c.other.dni))} (${escapeHtml(_dniSrcLabel(c.other.source))}${c.other.count > 1 ? ', ' + Number(c.other.count) + ' veces' : ''}${c.other.at ? ', último ' + escapeHtml(_dniDate(c.other.at)) : ''}). No se cambió solo.</div>`);
     if (c.prev) rows.push(`<div style="margin-top:3px;opacity:.8;">Antes tenía: ${escapeHtml(_dniFmt(c.prev.dni))} (${escapeHtml(_dniSrcLabel(c.prev.source))})</div>`);
-    if (c.shown) rows.push(`<div style="margin-top:3px;opacity:.9;">Última cuenta especial que se le mostró: <strong>cuenta ${Number(c.shown.n)} (…${escapeHtml(c.shown.last4)})</strong>${c.shown.at ? ' · ' + escapeHtml(_dniDate(c.shown.at)) : ''}. Si mandó comprobante, manda la cuenta del comprobante.</div>`); // #1177
+    if (c.shown) rows.push(`<div style="margin-top:3px;opacity:.9;">Última cuenta especial que se le mostró: <strong>${c.shown.gone ? 'una cuenta que ya no está configurada' : 'cuenta ' + Number(c.shown.n) + ' (…' + escapeHtml(c.shown.last4) + ')'}</strong>${c.shown.at ? ' · ' + escapeHtml(_dniDate(c.shown.at)) : ''}. Si mandó comprobante, manda la cuenta del comprobante; si elegís la cuenta especial en &quot;¿En qué cuenta entró la plata?&quot;, manda esa.</div>`); // #1177 · #1177b: gone = ya no está configurada
     if (c.mode !== 'auto') rows.push(`<div style="margin-top:3px;opacity:.9;">Modo puesto a mano${c.modeBy ? ' por ' + escapeHtml(c.modeBy) : ''}${c.modeAt ? ' · ' + escapeHtml(_dniDate(c.modeAt)) : ''}</div>`);
     let ctl = '';
     if (c.can && c.can.mode) {
