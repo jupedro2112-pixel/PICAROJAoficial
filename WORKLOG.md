@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-16** (#1181b)
+> **Última actualización: 2026-12-16** (#1182)
 
 ## Sesión 2026-11-09
 
@@ -16260,6 +16260,22 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
 - **#1181d — segunda auditoría (aprobada, cuatro detalles):** el motivo de una devolución frenada termina en "· menor al mínimo" y Soltar lo conserva (si no,
   el panel no mostraba "↩ Devolver") · la alerta de una devolución dice "se DEVOLVIÓ", no "se cargó" · una adelantada soltada por la otra app toma SU
   transferencia aunque haya otra igual pendiente · si la frenó el registro, la nota ya no pide cargar la suma a mano.
-- **⚠️ RIESGO CONOCIDO, anterior al registro compartido — pendiente de que el dueño decida (NO se tocó):** si el banco no contesta una devolución de menor al
+- **Riesgo conocido, anterior al registro compartido — RESUELTO en #1182 (el dueño lo autorizó):** si el banco no contesta una devolución de menor al
   mínimo, la transferencia vuelve a la bandeja aunque la plata pudo haber salido; si después un agente la carga a mano, el cliente recibe las dos cosas. Y al
   revés: carga a mano sin respuesta clara de la plataforma y después se devuelve. Pasa dentro de la MISMA app, con el registro prendido o apagado.
+
+### 1182. ⚠️ Devolución o carga SIN RESPUESTA: no se hace la contraria sin que una persona mire — panel v340 — SIEMPRE activo (sin llave)
+- **Problema (anterior al registro compartido):** una transferencia menor al mínimo cuya devolución quedó sin respuesta del banco volvía a la bandeja; si después
+  un agente la cargaba a mano, el cliente podía recibir las dos cosas. Y al revés: carga sin respuesta de la plataforma y después "↩ Devolver".
+- **Marca:** `BankMovement.opDoubt.refund` / `.charge` = `{at, by}`. Se escribe ANTES de llamar al banco / a la plataforma y se saca solo con éxito o con un
+  rechazo claro de un primer intento. Si no se puede leer o escribir, la operación sigue como siempre (no frena una carga normal).
+- **A mano:** cargar con una devolución sin respuesta ⇒ 409 `REFUND_UNCERTAIN` (modal y Confirmar, también si el agente cambia el monto o si la devolución quedó a medias);
+  devolver con una carga sin respuesta ⇒ 409 `CHARGE_UNCERTAIN` (los dos botones "↩ Devolver"). Se puede confirmar (`doubtForce`): queda una nota con quién
+  confirmó y, si salió bien, la marca se limpia. Es una pregunta APARTE de la del registro compartido: si se dan las dos, se hacen las dos.
+- **Automáticos: nunca cruzan.** Con una devolución sin respuesta no se carga sola, no se deriva ni verifica una adelantada; con una carga sin respuesta no se
+  devuelve sola. Va a revisión con nota. Reintentar el MISMO tipo sigue igual (misma reference / externalID).
+- La nota de "monto menor al mínimo" ya no invita a cargar a mano si la devolución quedó sin respuesta: dice que primero miren el banco.
+- **No cubierto:** intentos sin respuesta ANTERIORES a este cambio (no tienen marca); una carga a mano de OTRO monto hecha desde el modal, sin elegir comprobante
+  (no hay cómo saber que es la misma plata).
+- Comparado con el commit anterior en 39 escenarios normales (carga, bono, rechazo, Confirmar, devolución, adelantada, con el registro apagado / aviso / frenar): mismo
+  resultado; lo único distinto es un `opDoubt: {}` vacío después de un rechazo claro. Test: `node scripts/test-shared-ledger.js` (176 casos).

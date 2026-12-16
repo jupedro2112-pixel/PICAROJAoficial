@@ -3287,6 +3287,10 @@ async function _advanceVerify(c, { by, movement, note }) {
     const undo = () => Comprobante.updateOne({ id: c.id, 'advance.movementId': movement.movementId }, { $set: { 'advance.movementId': null } }).catch(() => {});
     const mv = await BankMovement.findOneAndUpdate({ movementId: movement.movementId, matchStatus: 'pending' }, { $set: { matchStatus: 'claiming' } }, { new: true });
     if (!mv) { await undo(); return false; }
+    if (mv.opDoubt && mv.opDoubt.refund) { // #1182: se intentó DEVOLVER y el banco no contestó ⇒ no se la da por cargada sola
+      await BankMovement.updateOne({ movementId: movement.movementId, matchStatus: 'claiming' }, { $set: { matchStatus: 'needs_review', chargeError: 'devolución sin respuesta del banco: mirar si salió antes de cargar' } });
+      await undo(); await _emitAdminOnlyChatNote(c.userId, c.username, `⚠️ La transferencia de ${_odAmt(movement.amount)} de su carga ADELANTADA no se verificó sola: se había intentado DEVOLVER y el banco no contestó${_odWho(mv.opDoubt.refund)}. Mirá en el banco si salió.`); return false;
+    }
     // #1181 REGISTRO COMPARTIDO: las fichas ya se dieron; acá se decide si ESTA transferencia es de esta app. Cargada en otra ⇒ posible
     // doble (aviso fuerte, no se toma ni se da al cliente por confiable). Base común caída ⇒ se sigue: no acredita nada nuevo y, si
     // también figura en otra, lo avisa `_sharedSyncTick`.
@@ -4522,11 +4526,13 @@ async function hgcashAutoCarga({ movement, comprobante, mode }) {
             const mvNow = await BankMovement.findOne({ movementId: movement.movementId }).lean();
             const rr = await _refundBelowMinMovement(mvNow, { by: 'auto', amount: Number(amount), minDep: minCharge, toCBU });
             if (rr.ok) { _chatAutoCloseIfHandled(user.id, 'carga menor al mínimo: devuelta sola').catch(() => {}); return; } // #895
+            if (rr.doubt) return; // #1182: hay una carga sin respuesta ⇒ ni se devuelve ni se le dice al cliente que no se acreditó (la nota ya salió)
             if (rr.shared) { if (rr.done) return; _shWhy = rr.why; } // #1181b: ya está en otra app ⇒ ni aviso al cliente ni otro motivo encima (la nota ya salió)
             logger.warn(`[hgcash] devolución automática bajo mínimo falló mov=${movement.movementId}: ${rr.error} — queda para devolver a mano`);
           }
         } catch (e) { logger.warn(`[hgcash] devolución automática bajo mínimo excepción: ${e.message}`); }
       }
+      const _rfUnsure = (await _opDoubtRead(movement)).refund || null; // #1182: ¿la devolución quedó sin respuesta del banco?
       // #686 (owner): avisarle AL CLIENTE automáticamente que contacte a Soporte (texto editable en COMANDOS: /sys_below_min)
       try {
         const txt = await renderSystemCommand('/sys_below_min', BELOW_MIN_DEFAULT, { monto: Number(amount).toLocaleString('es-AR'), min: minCharge.toLocaleString('es-AR') });
@@ -4536,7 +4542,7 @@ async function hgcashAutoCarga({ movement, comprobante, mode }) {
         { $set: { matchStatus: 'needs_review', matchedUserId: user.id, matchedUsername: user.username, matchedComprobanteId: comprobante.id, chargeError: _shWhy || `monto $${Number(amount)} menor al mínimo $${minCharge}` } });
       await Comprobante.updateOne({ id: comprobante.id }, { $set: { bankMatchStatus: 'needs_review', matchedMovementId: movement.movementId } });
       await _emitAdminOnlyChatNote(user.id, user.username,
-        `🏦 ✅ Comprobante CORRECTO (${dataDesc}) — PERO el monto es menor al mínimo de carga ($${minCharge.toLocaleString('es-AR')}). NO se cargó automático.\n${_shWhy ? `🔗 Y NO se devolvió (${_shWhy}). No la cargues a mano: cuando se destrabe, devolvela con "↩ Devolver" en 🏦 Banco.` : '👉 Pedile al cliente que envíe la diferencia para llegar al mínimo y cargá la suma a mano.'}`); // #1181d
+        `🏦 ✅ Comprobante CORRECTO (${dataDesc}) — PERO el monto es menor al mínimo de carga ($${minCharge.toLocaleString('es-AR')}). NO se cargó automático.\n${_rfUnsure ? `⚠️ La devolución automática quedó SIN RESPUESTA del banco${_odWho(_rfUnsure)}: puede haber salido. PRIMERO mirá en el banco. Si no salió, tocá "↩ Devolver" en 🏦 Banco (no se duplica).` : _shWhy ? `🔗 Y NO se devolvió (${_shWhy}). No la cargues a mano: cuando se destrabe, devolvela con "↩ Devolver" en 🏦 Banco.` : '👉 Pedile al cliente que envíe la diferencia para llegar al mínimo y cargá la suma a mano.'}`); // #1181d
       logger.info(`[hgcash] bajo mínimo user=${user.username} $${amount} < $${minCharge} mov=${movement.movementId}`);
       _chatAutoCloseIfHandled(user.id, 'carga menor al mínimo: avisado').catch(() => {}); // #895 (queda en Cargas pendientes para devolver)
       return;
@@ -4896,6 +4902,10 @@ async function _hgcashCreditToPlatform({ movement, comprobante, user, platformId
   const adapter = platforms.getAdapter(pid) || girox;
   const platLabel = platforms.labelOf(pid);
 
+  // #1182: se intentó DEVOLVER esta transferencia y el banco no contestó ⇒ no se carga sola (ni se deriva).
+  const _od = (await _opDoubtRead(movement)).refund;
+  if (_od) { await _opDoubtStopAuto({ movement, comprobante, user, platformId: pid, od: _od }); return; }
+
   // Registrar la decisión (sirve para el panel y para reconciliar).
   try {
     await BankMovement.updateOne({ movementId: movement.movementId },
@@ -4984,7 +4994,7 @@ async function _hgcashCreditToPlatform({ movement, comprobante, user, platformId
 
   // Modo auto: cargar de verdad en la plataforma.
   let charged = false; // true una vez que la acreditación se confirmó (evita reintentos que dupliquen)
-  let _sh = null, _sent = false, _shFresh = false; // #1181: reclamo en el registro compartido / ¿ya se llamó a la plataforma?
+  let _sh = null, _sent = false, _shFresh = false, _odFresh = false; // #1181: reclamo en el registro compartido / ¿ya se llamó a la plataforma?
   try {
     // #1181 REGISTRO COMPARTIDO: ¿otra app ya cargó (o está cargando) esta misma transferencia? UNA vez, antes del bono (así no hay
     // nada que devolver) y de la primera llamada a la plataforma (`_depositWithBonus` puede hacer varias con la misma reference).
@@ -5005,11 +5015,13 @@ async function _hgcashCreditToPlatform({ movement, comprobante, user, platformId
     await _dupAccountCheck(user, 'cbu', { cbu: movement && movement.fromCBU, cuit: movement && movement.fromCUIT, name: movement && movement.fromName }); // #992 · #1022 (titular): mismo CBU que otra cuenta ⇒ secundaria, esta carga ya sin bono
     const _auto = await resolveAutoBonus(user, Number(amount), 'auto-hgcash', { noWelcome: !!_reuse, platform: pid });
     if (_sh.mode !== 'off') _shFresh = await _sharedDoubtMark(movement); // #1181b: en duda hasta que la plataforma conteste claro
+    _odFresh = await _opDoubtMark(movement.movementId, 'charge', 'automática'); // #1182
     _sent = true;
     const result = await _depositWithBonus(adapter, user.username, Number(amount), `Carga automática (${_bkD})`, _ref, _auto.bonus, { bonusMultiplier: _auto.mult }); // #839 · #1171 rollover propio del bono general
     if (!result.success) {
       if (_auto.claimed) await _auto.revert();
       if (_sh.mode !== 'off' && _shFresh && _sharedNotCharged(result)) { await _sharedDoubtClear(movement); await _sharedRelease(_sh); } // #1181: rechazo claro (y sin un intento dudoso antes) ⇒ se suelta; sin respuesta clara, el reclamo queda (reintenta con la misma reference)
+      if (_odFresh && _sharedNotCharged(result)) await _opDoubtClear(movement.movementId, 'charge'); // #1182: un no claro
       if (chargeLocked) { try { await HgcashCharge.deleteOne({ chargeKey }); } catch (_) {} }
       await hgcashHandleChargeFailure(movement, comprobante, result.error || 'fallo deposit', dataDesc, user);
       return;
@@ -5019,7 +5031,7 @@ async function _hgcashCreditToPlatform({ movement, comprobante, user, platformId
     //                 base ahí caía en "no se acreditó" (candado borrado, movimiento reintentable) con la plata YA cargada.
 
     await BankMovement.updateOne({ movementId: movement.movementId }, {
-      $set: { matchStatus: 'auto_charged', matchedUserId: user.id, matchedUsername: user.username, matchedComprobanteId: comprobante.id, chargedAt: new Date() }
+      $set: { matchStatus: 'auto_charged', matchedUserId: user.id, matchedUsername: user.username, matchedComprobanteId: comprobante.id, chargedAt: new Date() }, $unset: { opDoubt: 1 }
     });
     await Comprobante.updateOne({ id: comprobante.id }, { $set: { bankMatchStatus: 'auto_charged', matchedMovementId: movement.movementId, autoCharged: true, reviewStatus: 'confirmed', reviewResolution: 'auto', reviewedBy: 'auto', reviewedAt: new Date() } }); // #376
     _dniCbuLearnFromMovement(movement.movementId, user.id).catch(() => {}); // #242: DNI del originante. SOLO la carga automática contra el comprobante LEÍDO de ESTE cliente (lo verifica `_dniCbuAutoLinked`: ni cliente de confianza sin lectura, ni adelantada, ni nada a mano). Sin await: no demora ni puede hacer fallar la carga.
@@ -8022,7 +8034,7 @@ function _sharedApp() {
 }
 // La marca `sharedDoubt` del movimiento es la que manda (el texto del error es solo el respaldo para fallos anteriores al registro): se pone
 // ANTES de llamar a la plataforma o al banco (así también cubre un corte del proceso) y se saca solo con un rechazo claro de ESE intento.
-const _sharedDoubt = (m) => !!(m && (m.sharedDoubt === true || SHARED_DOUBT_RE.test(String(m.chargeError || ''))));
+const _sharedDoubt = (m) => !!(m && (m.sharedDoubt === true || (m.opDoubt && (m.opDoubt.charge || m.opDoubt.refund)) || SHARED_DOUBT_RE.test(String(m.chargeError || ''))));
 // true = este es el primer intento en duda (un rechazo claro alcanza para soltar). false = ya había uno antes, o no se pudo anotar.
 async function _sharedDoubtMark(m) {
   if (!m || !m.movementId) return true;
@@ -8126,7 +8138,7 @@ async function _sharedNoteUnlinked(user, amount, reviewId) {
 //    otra app la CARGÓ ⇒ 'duplicate' + sharedTakenBy · solo la tomó, o la base común no contesta ⇒ 'needs_review'.
 async function _sharedStopAuto({ sh, movement, comprobante, user, platformId }) {
   // Un intento anterior de ACÁ sin respuesta clara pudo haber entrado ⇒ no se cierra como repetida: la mira una persona.
-  let cur = null; try { cur = await BankMovement.findOne({ movementId: movement.movementId }).select('chargeError sharedDoubt').lean(); } catch (_) {}
+  let cur = null; try { cur = await BankMovement.findOne({ movementId: movement.movementId }).select('chargeError sharedDoubt opDoubt').lean(); } catch (_) {}
   const doubt = _sharedDoubt(movement) || _sharedDoubt(cur);
   const st = sh.taken && sh.done && !doubt ? 'duplicate' : 'needs_review';
   const why = (sh.taken ? `${sh.done ? 'ya cargada' : 'tomada (sin terminar)'} en ${sh.who}` : 'no se pudo consultar el registro compartido entre apps')
@@ -8354,7 +8366,7 @@ async function _sharedSyncTick() {
       await _sharedSynced(app, m, r.conflict);
     }
     const open = await BankMovement.find({ direction: 'Inbound', matchStatus: { $in: ['pending', 'no_match', 'needs_review', 'error'] }, createdAt: { $gte: since }, sharedTakenBy: null })
-      .sort({ createdAt: -1 }).limit(300).select('movementId provider coelsaCode matchStatus chargeError sharedDoubt amount fromName').lean();
+      .sort({ createdAt: -1 }).limit(300).select('movementId provider coelsaCode matchStatus chargeError sharedDoubt opDoubt amount fromName').lean();
     const byKey = new Map(); for (const m of open) for (const k of sharedLedger.transferKeys(m)) byKey.set(k, m);
     const taken = await sharedLedger.lookup(app, [...byKey.keys()]);
     for (const t of (taken.rows || [])) {
@@ -11258,9 +11270,52 @@ app.get('/api/admin/support/:userId/below-min', authMiddleware, async (req, res)
     res.json({ success: true, minDepositArs: minDep, items });
   } catch (e) { logger.warn(`[below-min] list: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
 });
+// ===== #1182 INTENTO SIN RESPUESTA =====
+// Una transferencia puede terminar en CARGA o en DEVOLUCIÓN, nunca en las dos. Si el banco o la plataforma no contestan, la plata pudo haber
+// salido ⇒ queda `BankMovement.opDoubt.refund` / `.charge` = { at, by }. Se escribe ANTES de llamar y se saca solo con éxito o con un rechazo
+// claro de un primer intento. No depende del registro compartido ni de ninguna llave. Cruzar de un tipo al otro: solo a mano y confirmando.
+// Reintentar el MISMO tipo sigue como siempre (misma reference / externalID). Ninguna función tira: sin poder leer o escribir, se sigue.
+const _odAt = (d) => { try { return new Date(d).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }); } catch (_) { return 's/d'; } };
+const _odWho = (x) => (x ? ` (intento de ${x.by || 's/d'}, ${_odAt(x.at)})` : '');
+const _odAmt = (n) => `$${Number(n || 0).toLocaleString('es-AR')}`;
+async function _opDoubtRead(m) {
+  try { const r = await BankMovement.findOne({ movementId: m.movementId }).select('opDoubt').lean(); return (r && r.opDoubt) || {}; } catch (_) { return (m && m.opDoubt) || {}; }
+}
+// true = lo puso ESTE intento (un rechazo claro alcanza para sacarlo); false = ya había uno de antes, o no se pudo escribir.
+async function _opDoubtMark(movementId, kind, by) {
+  try { const r = await BankMovement.updateOne({ movementId, ['opDoubt.' + kind]: null }, { $set: { ['opDoubt.' + kind]: { at: new Date(), by: String(by || 'sistema').slice(0, 60) } } }); return !!(r && (r.modifiedCount || r.nModified)); }
+  catch (e) { logger.warn(`[sin-respuesta] no se pudo anotar ${movementId}: ${e.message}`); return false; }
+}
+// Sin `kind` = la operación salió bien: se limpia todo.
+async function _opDoubtClear(movementId, kind) { try { await BankMovement.updateOne({ movementId }, { $unset: { [kind ? 'opDoubt.' + kind : 'opDoubt']: 1 } }); } catch (e) { logger.warn(`[sin-respuesta] no se pudo limpiar ${movementId}: ${e.message}`); } }
+// Camino AUTOMÁTICO que iba a cargar una transferencia con una devolución sin respuesta ⇒ a revisión con nota.
+async function _opDoubtStopAuto({ movement, comprobante, user, platformId, od }) {
+  await BankMovement.updateOne({ movementId: movement.movementId }, { $set: { matchStatus: 'needs_review', matchedUserId: user.id, matchedUsername: user.username, matchedComprobanteId: comprobante.id, chargeError: 'devolución sin respuesta del banco: mirar si salió antes de cargar' } });
+  await Comprobante.updateOne({ id: comprobante.id }, { $set: { bankMatchStatus: 'needs_review', matchedMovementId: movement.movementId } });
+  await _emitAdminOnlyChatNote(user.id, user.username, `⚠️ Transferencia de ${_odAmt(movement.amount)}: NO se cargó sola. Se intentó DEVOLVER y el banco no contestó${_odWho(od)}. Mirá en el banco si la devolución salió; si NO salió, cargala desde Cargas pendientes.`);
+  if (platformId) { try { await _resolvePlatformChoiceMessage(movement, platformId); } catch (_) {} }
+  _emitHgcashUpdate('revision');
+}
+// ── Carga A MANO: la transferencia que se va a consumir, ¿tiene una devolución sin respuesta? { id, od, stop }. `stop` ⇒ contestar eso y no
+// cargar; `doubtForce` = el cajero ya miró el banco. Con el comprobante elegido vale SU transferencia; si no, la misma candidata que se consumiría
+// después, o (si no hay) una devolución de ese monto que quedó a medias en las últimas 24 h.
+async function _opDoubtManualGate(user, amount, body, target) {
+  const b = body || {}, out = { id: null, od: null, stop: null };
+  if (b._testDeposit) return out;
+  try {
+    const own = b._doubtMovementId || b._movementId;
+    const m = target || (own ? await BankMovement.findOne({ movementId: String(own) }).select('-raw').lean() : await _hgcashManualCandidate(user.id, amount, {}))
+      || (own ? null : (await BankMovement.find({ matchedUserId: user.id, matchStatus: 'refunding', 'opDoubt.refund.at': { $gte: new Date(Date.now() - 24 * 3600000) } }).limit(10).select('movementId amount opDoubt').lean()).find((x) => _amountsEqual(x.amount, amount)));
+    if (!m) return out;
+    out.id = m.movementId; out.od = (m.opDoubt && m.opDoubt.refund) || null;
+    if (out.od && b.doubtForce !== true) out.stop = { status: 409, json: { error: `Se intentó DEVOLVER ${_odAmt(m.amount)} y el banco no contestó. Mirá en el banco si salió antes de cargar.${_odWho(out.od)}`, code: 'REFUND_UNCERTAIN', canForce: true } };
+  } catch (e) { logger.warn(`[sin-respuesta] carga a mano de ${user.username}: ${e.message}`); }
+  return out;
+}
+// ===== fin #1182 INTENTO SIN RESPUESTA =====
 // #803: núcleo de la DEVOLUCIÓN de una transferencia menor al mínimo (lo usan el botón del panel y la devolución AUTOMÁTICA).
 // Idempotente: externalID 'refund-<movementId>' (hgcash responde duplicate) + reserva atómica del movimiento ('refunding').
-async function _refundBelowMinMovement(mv, { by, amount, minDep, toCBU }) {
+async function _refundBelowMinMovement(mv, { by, amount, minDep, toCBU, doubtForce }) {
   const lock = await BankMovement.findOneAndUpdate({ movementId: mv.movementId, matchStatus: { $in: ['needs_review', 'no_match', 'pending', 'error'] } }, { $set: { matchStatus: 'refunding' } }, { new: true }).lean();
   if (!lock) return { ok: false, error: 'El movimiento ya está siendo devuelto o fue procesado.' };
   const release = (err) => BankMovement.updateOne({ movementId: mv.movementId, matchStatus: 'refunding' }, { $set: { matchStatus: mv.matchStatus || 'needs_review', refundError: String(err || '').slice(0, 300) } }).catch(() => {});
@@ -11274,6 +11329,17 @@ async function _refundBelowMinMovement(mv, { by, amount, minDep, toCBU }) {
   // #1168 (réplica #223): también la cuenta de respaldo se resuelve con SU token y SU perfil (fijada > CBU > titular > id), no con un id guardado que pudo ser "la primera".
   let accountId = _rfOwn ? ((await resolveHgcashAccountId({ acct: _rfAcc })) || _rfAcc.accountId || mv.accountId || null) : await resolveHgcashAccountId();
   if (!accountId) { await release('sin accountId'); return { ok: false, error: 'No se pudo determinar la cuenta hgcash a debitar (accountId).' }; }
+  // #1182: se intentó CARGAR y la plataforma no contestó ⇒ pudo haber entrado. Sola no se devuelve nunca; a mano, confirmando.
+  const _odC = (lock.opDoubt && lock.opDoubt.charge) || null;
+  if (_odC && by === 'auto') {
+    await BankMovement.updateOne({ movementId: mv.movementId, matchStatus: 'refunding' }, { $set: { matchStatus: 'needs_review', chargeError: 'carga sin respuesta de la plataforma: mirar el saldo antes de devolver · menor al mínimo' } });
+    if (mv.matchedUserId) await _emitAdminOnlyChatNote(mv.matchedUserId, mv.matchedUsername || '', `⚠️ Transferencia de ${_odAmt(amount)} (menor al mínimo): NO se devolvió sola. Se intentó CARGAR y la plataforma no contestó${_odWho(_odC)}. Mirá el saldo del cliente: si la carga NO entró, devolvela con "↩ Devolver".`);
+    return { ok: false, doubt: true, error: 'se intentó cargar y la plataforma no contestó' };
+  }
+  if (_odC && doubtForce !== true) {
+    await release('carga sin respuesta de la plataforma');
+    return { ok: false, doubt: true, code: 'CHARGE_UNCERTAIN', canForce: true, error: `Se intentó CARGAR ${_odAmt(amount)} y la plataforma no contestó. Mirá el saldo del cliente antes de devolver.${_odWho(_odC)}` };
+  }
   const baseUrl = getPublicBaseUrl();
   const build = (acct) => hgcashPay.createCashOut({ accountId: acct, amount, toCBU, toName: mv.fromName || undefined, toCUIT: mv.fromCUIT || undefined, concept: 'Devolucion carga menor al minimo - PICA ROJA', externalID: ('refund-' + mv.movementId).slice(0, 100), webhookUrl: `${baseUrl}/api/hgcash/webhook`, token: _rfTok });
   // #1181b REGISTRO COMPARTIDO: lo que sale del banco no vuelve ⇒ se reclama ANTES de la primera llamada. Ya cargada en otra app ⇒ no se
@@ -11284,15 +11350,18 @@ async function _refundBelowMinMovement(mv, { by, amount, minDep, toCBU }) {
     if (!_sh.go) return _sharedRefundStop(mv, _sh, amount);
     _shFresh = await _sharedDoubtMark(mv);
   }
+  if (_odC && mv.matchedUserId) await _emitAdminOnlyChatNote(mv.matchedUserId, mv.matchedUsername || '', `⚠️ ${by} CONFIRMÓ devolver ${_odAmt(amount)} aunque una carga de esa transferencia había quedado sin respuesta de la plataforma${_odWho(_odC)}.`);
+  const _odFresh = await _opDoubtMark(mv.movementId, 'refund', by); // #1182: en duda hasta que el banco conteste claro
   let result = await build(accountId);
   if (!result.ok && result.httpStatus === 403 && !_rfOwn) { const fresh = await resolveHgcashAccountId({ force: true }); if (fresh && String(fresh) !== String(accountId)) { accountId = fresh; result = await build(accountId); } }
   const dup = !result.ok && result.httpStatus === 409 && /duplicate/i.test(String(result.error));
   if (_sh && !result.ok && !dup && _shFresh && _sharedCashOutRejected(result)) { await _sharedDoubtClear(mv); await _sharedRelease(_sh); } // rechazo claro ⇒ se suelta antes de devolverla a la bandeja
   if (_sh && (result.ok || dup)) _sharedMarkNow(mv, { id: mv.matchedUserId, username: mv.matchedUsername }, 'devolución'); // sin await, nunca tira
+  if (!result.ok && !dup && _odFresh && _sharedCashOutRejected(result)) await _opDoubtClear(mv.movementId, 'refund');
   if (!result.ok && !dup) { await release(result.error); _bankPayoutFailed(result.error, null).catch(() => {}); return { ok: false, error: 'hgcash rechazó la devolución: ' + result.error }; }
   _bankPayoutOk().catch(() => {});
   const hgId = dup ? null : (result.data && result.data.id) || null;
-  await BankMovement.updateOne({ movementId: mv.movementId }, { $set: { matchStatus: 'refunded', refundedAt: new Date(), refundHgId: hgId, refundBy: by, refundError: null, chargeError: `devuelta al origen ($${amount.toLocaleString('es-AR')} < mínimo $${minDep.toLocaleString('es-AR')})` } });
+  await BankMovement.updateOne({ movementId: mv.movementId }, { $set: { matchStatus: 'refunded', refundedAt: new Date(), refundHgId: hgId, refundBy: by, refundError: null, chargeError: `devuelta al origen ($${amount.toLocaleString('es-AR')} < mínimo $${minDep.toLocaleString('es-AR')})` }, $unset: { opDoubt: 1 } });
   // #803 (owner): "notificalo donde siempre, como rechazado / pago rebotado" ⇒ en Cargas pendientes (pestaña resueltas) figura como
   // REBOTADA y devuelta, y el panel se entera en vivo (deposit_review).
   if (mv.matchedComprobanteId) { try { await Comprobante.updateOne({ id: mv.matchedComprobanteId }, { $set: { reviewStatus: 'rejected', reviewResolution: 'below_min_refund', reviewedBy: by, reviewedAt: new Date(), reviewNote: `Rebotada: $${amount.toLocaleString('es-AR')} es menor a la carga mínima de $${minDep.toLocaleString('es-AR')}. Devuelta al CBU de origen.` } }); } catch (_) {} }
@@ -11303,7 +11372,7 @@ async function _refundBelowMinMovement(mv, { by, amount, minDep, toCBU }) {
       const txt = await renderSystemCommand('/sys_below_min_refunded', BELOW_MIN_REFUNDED_DEFAULT, { monto: amount.toLocaleString('es-AR'), min: minDep.toLocaleString('es-AR') });
       if (txt) await _sendUserSystemMessage(user, txt, { metadata: { kind: 'below_min_refunded', movementId: mv.movementId, amount }, push: { title: '↩️ Te devolvimos tu transferencia', body: `Te devolvimos $${amount.toLocaleString('es-AR')}. La carga mínima es de $${minDep.toLocaleString('es-AR')}.` } });
     } catch (e) { logger.warn(`[below-min] aviso al cliente falló: ${e.message}`); }
-    await _emitAdminOnlyChatNote(user.id, user.username, `↩️ DEVOLUCIÓN ${by === 'auto' ? 'AUTOMÁTICA' : 'hecha por ' + by}: $${amount.toLocaleString('es-AR')} al CBU de origen ${toCBU} (transferencia menor al mínimo de $${minDep.toLocaleString('es-AR')}). NO se cargó. hgcash id: ${hgId || 'ya existía'}.`);
+    await _emitAdminOnlyChatNote(user.id, user.username, `↩️ DEVOLUCIÓN ${by === 'auto' ? 'AUTOMÁTICA' : 'hecha por ' + by}: $${amount.toLocaleString('es-AR')} al CBU de origen ${toCBU} (transferencia menor al mínimo de $${minDep.toLocaleString('es-AR')}). ${_odC ? 'La carga que había quedado sin respuesta la dio por NO entrada ' + by + '.' : 'NO se cargó.'} hgcash id: ${hgId || 'ya existía'}.`);
   }
   logger.info(`[below-min] devuelta mov=${mv.movementId} $${amount} → ${toCBU} por ${by} hg=${hgId || 'dup'}`);
   return { ok: true, hgId, dup };
@@ -11322,7 +11391,8 @@ app.post('/api/admin/hgcash/movements/:movementId/refund', authMiddleware, async
     if (!(amount > 0) || amount >= minDep) return res.status(400).json({ error: `Sólo se devuelven transferencias menores a la carga mínima ($${minDep.toLocaleString('es-AR')}). Esta es de $${amount.toLocaleString('es-AR')}.` });
     const toCBU = String(mv.fromCBU || '').replace(/\D/g, '');
     if (toCBU.length !== 22) return res.status(400).json({ error: 'El movimiento no tiene el CBU/CVU de origen (22 dígitos): hay que devolverlo a mano.' });
-    const r = await _refundBelowMinMovement(mv, { by: req.user.username, amount, minDep, toCBU });
+    const r = await _refundBelowMinMovement(mv, { by: req.user.username, amount, minDep, toCBU, doubtForce: !!(req.body && req.body.doubtForce === true) });
+    if (r.code) return res.status(409).json({ error: r.error, code: r.code, canForce: r.canForce === true }); // #1182
     if (!r.ok) return res.status(400).json({ error: r.error });
     res.json({ success: true, amount, hgId: r.hgId, dup: r.dup });
   } catch (e) { logger.error(`[below-min] refund: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
@@ -15563,8 +15633,18 @@ async function _agentDepositHandler(req, res, body) {
       }
     }
     // #1181 REGISTRO COMPARTIDO: ¿la transferencia de esta carga ya se cargó en otra app? Antes del bono y de la plataforma. Apagado: nada.
+    // #1182: ¿esa transferencia tiene una DEVOLUCIÓN sin respuesta del banco? (Siempre, no depende del registro: son dos preguntas distintas.)
+    let _odG = await _opDoubtManualGate(user, parseFloat(amount), body);
+    if (_odG.stop) return res.status(_odG.stop.status).json(_odG.stop.json);
     _shReg = await _sharedManualGate(user, parseFloat(amount), body);
     if (_shReg.stop) return res.status(_shReg.stop.status).json(_shReg.stop.json);
+    let _odSaid = _odG.od;
+    if (_shReg.target && _shReg.target.movementId !== _odG.id) { // el registro descartó la primera y se va a consumir otra
+      _odG = await _opDoubtManualGate(user, parseFloat(amount), body, _shReg.target);
+      if (_odG.stop) { await _sharedRelease(_shReg.sh); return res.status(_odG.stop.status).json(_odG.stop.json); }
+      _odSaid = _odSaid || _odG.od;
+    } else if (_odG.id && _shReg.excludeIds.includes(_odG.id)) _odG = { id: null, od: null }; // "es otra transferencia" ⇒ no se toca la marca de ésa
+    if (_odSaid) await _emitAdminOnlyChatNote(user.id, user.username, `⚠️ ${req.user.username || 'agente'} CONFIRMÓ cargar ${_odAmt(amount)} aunque una devolución de esa transferencia había quedado sin respuesta del banco${_odWho(_odSaid)}.`);
     let _auto = await resolveAutoBonus(user, parseFloat(amount), req.user.username || 'agente', { payer: (body && body._payer) || null, platform: _platformId }); // #1033 · #1171b plataforma (el general es sólo de 1girox)
     // #1171: el BONO GENERAL no pisa un bono MAYOR que el agente puso a mano (va el mayor). En ese caso va el del agente y no se consume nada
     // del cliente (resolveAutoBonus ya devolvió lo de la cadena; el general no reserva nada). Se conservan sólo los avisos que siguen valiendo.
@@ -15576,6 +15656,7 @@ async function _agentDepositHandler(req, res, body) {
     const bonusRequested = _effectiveBonus > 0;
     const _depTxId = uuidv4();
     // bonusMultiplier OBLIGATORIO cuando va bonus_amount (lo exige la API).
+    const _odFresh = _odG.id ? await _opDoubtMark(_odG.id, 'charge', req.user.username || 'agente') : false; // #1182
     const _shFresh = _shReg.target ? await _sharedDoubtMark(_shReg.target) : true; // #1181b
     _shSent = true;
     const result = await _depositWithBonus(_adapter, user.username, parseFloat(amount), description,
@@ -15586,6 +15667,8 @@ async function _agentDepositHandler(req, res, body) {
     if (_auto.claimed && (!result.success || result.bonusFailed)) await _auto.revert();
 
     if (result.success) {
+      if (_odG.id) _opDoubtClear(_odG.id).catch(() => {}); // #1182: salió bien
+      if (_odG.od) _emitAdminOnlyChatNote(user.id, user.username, `✅ Esa carga de ${_odAmt(amount)} ENTRÓ. La devolución que había quedado sin respuesta la dio por NO salida ${req.user.username || 'agente'}.`).catch(() => {});
       if (_shReg.on && _shReg.target) _sharedMarkNow(_shReg.target, user, 'a mano'); // #1181b: sin await, nunca tira
       // SLA: atender al cliente con una carga cuenta como respuesta (resuelve el reloj).
       await delayClockResolve(user.id, { responded: true, agentId: req.user.userId, agentUsername: req.user.username, via: 'operation', queueHint: 'cargas' });
@@ -16049,6 +16132,7 @@ async function _agentDepositHandler(req, res, body) {
         autoBonus: _auto.claimed ? { pct: _auto.pct, amount: _auto.bonus, source: _auto.source, label: _auto.label, rule: _auto.rule, agentBonus: _agentBonus } : null
       });
     } else {
+      if (_odFresh && _sharedNotCharged(result)) await _opDoubtClear(_odG.id, 'charge'); // #1182: un no claro
       if (_shReg && _shFresh && _sharedNotCharged(result)) { await _sharedDoubtClear(_shReg.target); await _sharedRelease(_shReg.sh); } // #1181: rechazo claro (y sin un intento dudoso antes) ⇒ se suelta antes de contestarle al agente
       logger.error(`[deposit] FAIL admin=${req.user?.username} user=${user.username} amount=$${amount} bonus=$${_effectiveBonus || 0} error=${result.error || 'sin error'}`);
       res.status(400).json({ error: result.error });
@@ -28839,10 +28923,10 @@ app.post('/api/admin/deposit-reviews/:id/confirm', authMiddleware, depositorMidd
     // #1173d: primero la cuenta que el comprobante MUESTRA (CBU completo de una cuenta del cierre); solo si eso no dice nada
     // (alias, recortado ⇒ 'main') vale la cuenta especial de HOY — si el CBU especial se cambió en el medio, la plata entró en la vieja.
     const _drvDestAcct = await _bankAccountForCbu(c.destCbu);
-    await _agentDepositHandler(req, proxy, { userId: c.userId, amount, bonus: Number(req.body && req.body.bonus) || 0, platform: req.body && req.body.platform, description: `Carga automática · confirmada por ${req.user.username || 'agente'}`, _fromReviewId: id, _reference, _movementId, sharedForce: !!(req.body && req.body.sharedForce === true), _payer: { cbu: c.originCbu, cuit: c.originCuit, name: c.originHolder } /* #1033 */, bankAccount: (req.body && req.body.bankAccount) || (_drvDestAcct && _drvDestAcct !== 'main' ? _drvDestAcct : null) || (await _dniCbuReviewAccount(c)) || _drvDestAcct }); // #1001 · #1173c: un comprobante special_cbu va a la cuenta ESPECIAL aunque mostrara el alias o el CBU recortado
+    await _agentDepositHandler(req, proxy, { userId: c.userId, amount, bonus: Number(req.body && req.body.bonus) || 0, platform: req.body && req.body.platform, description: `Carga automática · confirmada por ${req.user.username || 'agente'}`, _fromReviewId: id, _reference, _movementId, _doubtMovementId: c.matchedMovementId || null /* #1182: aunque el agente cambie el monto */, doubtForce: !!(req.body && req.body.doubtForce === true), sharedForce: !!(req.body && req.body.sharedForce === true), _payer: { cbu: c.originCbu, cuit: c.originCuit, name: c.originHolder } /* #1033 */, bankAccount: (req.body && req.body.bankAccount) || (_drvDestAcct && _drvDestAcct !== 'main' ? _drvDestAcct : null) || (await _dniCbuReviewAccount(c)) || _drvDestAcct }); // #1001 · #1173c: un comprobante special_cbu va a la cuenta ESPECIAL aunque mostrara el alias o el CBU recortado
     if (out.status !== 200 || !out.json || out.json.error) {
       await Comprobante.updateOne({ id }, { $set: { reviewStatus: 'pending', reviewResolution: null, reviewedBy: null, reviewedAt: null } });
-      return res.status(out.status && out.status !== 200 ? out.status : 400).json({ error: (out.json && out.json.error) || 'No se pudo cargar', ...(out.json && out.json.code === 'SHARED_TAKEN' ? { code: 'SHARED_TAKEN', canForce: out.json.canForce === true } : {}) });
+      return res.status(out.status && out.status !== 200 ? out.status : 400).json({ error: (out.json && out.json.error) || 'No se pudo cargar', ...(out.json && ['SHARED_TAKEN', 'REFUND_UNCERTAIN'].includes(out.json.code) ? { code: out.json.code, canForce: out.json.canForce === true } : {}) });
     }
     await Comprobante.updateOne({ id }, { $set: { bankMatchStatus: 'manual_charged', autoCharged: true, reviewTxId: out.json.transactionId || null } });
     const reps = (req.body && req.body.keepRepeats) ? 0 : await _depositReviewCloseRepeats(c, req.user.username || 'agente', 'confirmó'); // #908

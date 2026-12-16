@@ -2580,6 +2580,21 @@ marcar su Transaction con `_dniCbuDepositAcct` (si no, esa plata no cuenta para 
 
 **Test:** `node scripts/test-dni-cbu.js`.
 
+## ⚠️ Devolución o carga sin respuesta (#1182, 2026-12-16; siempre activo)
+
+Una transferencia termina en carga O en devolución. `BankMovement.opDoubt` (`refund` / `charge`, cada uno `{at, by}`) recuerda un intento que pudo haber salido.
+
+| Con marca de… | Camino | Qué hace |
+|---|---|---|
+| `refund` | carga a mano `_agentDepositHandler` (`_opDoubtManualGate`, antes del registro compartido y otra vez si éste cambia la transferencia) | 409 `REFUND_UNCERTAIN`, se confirma con `doubtForce` |
+| `refund` | `_hgcashCreditToPlatform`, `_advanceVerify` | `needs_review` + nota, sin llamar a la plataforma |
+| `charge` | `_refundBelowMinMovement` a mano | 409 `CHARGE_UNCERTAIN`, se confirma con `doubtForce` |
+| `charge` | `_refundBelowMinMovement` automática | `needs_review` + nota, sin llamar al banco |
+| la misma | reintento del mismo tipo | como siempre (misma reference / externalID) |
+
+Rechazo claro = `_sharedNotCharged` (plataforma) / `_sharedCashOutRejected` (banco). Es independiente de `sharedDoubt` (que solo se escribe con el registro prendido), pero
+`_sharedDoubt()` también mira `opDoubt`. Las funciones no tiran: si la base no deja leer o escribir la marca, se sigue.
+
 ## 🔗 Registro compartido de transferencias entre apps (#1181, 2026-12-16 — réplica #251 de AUTOREEMBOLSOSjygactivo; APAGADO de fábrica)
 
 **Base común** (`src/services/sharedLedger.js`, copia exacta del origen; conexión aparte con `BANK_SHARED_URI`, leída al usarla): `transfers` (`_id` =

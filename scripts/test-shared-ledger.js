@@ -29,7 +29,7 @@ const hit = (d, q) => Object.keys(q || {}).every((k) => {
     throw new Error('operador ' + o); });
 });
 const setp = (d, k, v) => { const p = k.split('.'); let o = d; while (p.length > 1) { const a = p.shift(); o = o[a] = o[a] || {}; } o[p[0]] = v; };
-const apply = (d, u, ins) => { for (const k in (u.$set || {})) setp(d, k, u.$set[k]); for (const k in (u.$unset || {})) delete d[k]; for (const k in (u.$inc || {})) d[k] = (d[k] || 0) + u.$inc[k]; if (ins) for (const k in (u.$setOnInsert || {})) setp(d, k, u.$setOnInsert[k]); };
+const apply = (d, u, ins) => { for (const k in (u.$set || {})) setp(d, k, u.$set[k]); for (const k in (u.$unset || {})) { const p = k.split('.'), l = p.pop(), o = p.length ? get(d, p.join('.')) : d; if (o) delete o[l]; } for (const k in (u.$inc || {})) d[k] = (d[k] || 0) + u.$inc[k]; if (ins) for (const k in (u.$setOnInsert || {})) setp(d, k, u.$setOnInsert[k]); };
 const dupErr = () => Object.assign(new Error('E11000'), { code: 11000 });
 const cursor = (get0) => { const s = { sort(o) { s.o = o; return s; }, limit(n) { s.n = n; return s; }, select() { return s; }, lean() { return s; }, toArray: () => Promise.resolve(s.run()),
   run() { let r = get0(); if (Array.isArray(r)) { if (s.o) { const [k, dir] = Object.entries(s.o)[0]; r = r.slice().sort((a, b) => dir * ((V(a[k]) || 0) - (V(b[k]) || 0))); } if (s.n) r = r.slice(0, s.n); return r.map((x) => structuredClone(x)); } return r ? structuredClone(r) : null; },
@@ -62,12 +62,12 @@ let shared, sharedDown = false;
 const freshShared = () => { const cs = {}; shared = { cs, collection: (n) => { if (sharedDown) throw new Error('mongodb+srv://u:CLAVE@x/y caída'); return cs[n] || (cs[n] = coll('_id')); } }; };
 const CODE = [
   fnSrc('function _normName(s) {'), fnSrc('function _nameMatch(a, b) {'), cut('function _siteUrlEnv() {', '\n', true),
-  cut('// ===== #251 REGISTRO COMPARTIDO =====', '// ===== fin #251'),
+  cut('// ===== #251 REGISTRO COMPARTIDO =====', '// ===== fin #251'), cut('// ===== #1182 INTENTO SIN RESPUESTA =====', '// ===== fin #1182'),
   fnSrc('async function _advanceCredit('), fnSrc('async function _advanceFinish('), fnSrc('async function _advanceVerify('),
   fnSrc('async function hgcashHandleChargeFailure('), fnSrc('async function _hgcashManualCandidate('), fnSrc('async function hgcashConsumeOnManualDeposit('),
   fnSrc('async function _depositWithBonus('), fnSrc('async function _hgcashCreditToPlatform('), fnSrc('async function _agentDepositHandler('), fnSrc('async function _refundBelowMinMovement('), fnSrc('async function _advanceReject('), fnSrc('async function _advanceReconcile('), fnSrc('async function _advanceTick('), fnSrc('async function hgcashAutoCarga(')
 ].join('\n');
-const ROUTES = cut("app.post('/api/admin/deposit', ", '\n});\n', true) + cut("app.post('/api/admin/deposit-reviews/:id/confirm'", '\n});\n', true) + cut("app.get('/api/admin/api-failures', ", '\n});\n', true);
+const ROUTES = cut("app.post('/api/admin/deposit', ", '\n});\n', true) + cut("app.post('/api/admin/deposit-reviews/:id/confirm'", '\n});\n', true) + cut("app.get('/api/admin/api-failures', ", '\n});\n', true) + cut("app.post('/api/admin/hgcash/movements/:movementId/refund'", '\n});\n', true);
 const COELSA = 'XJ8G7V957G41YMXDNEMPYR', COELSA2 = 'XJ8G7V957G41YMXDNEMPYQ';
 const mk = (id, o) => Object.assign({ movementId: id, provider: 'hgcash', direction: 'Inbound', matchStatus: 'claiming', status: 'done', amount: 5000, fromName: 'JUAN PEREZ', coelsaCode: COELSA, createdAt: new Date(Date.now() - 2 * 60000) }, o);
 const rc = (o) => Object.assign({ id: 'c1', userId: 'u1', username: 'juan1', amount: 5000, originHolder: 'Juan Perez', coelsaId: null, operationNumber: null, isComprobante: true, reviewStatus: 'pending', bankMatchStatus: 'none', matchedMovementId: null, advance: null, createdAt: new Date() }, o);
@@ -320,6 +320,63 @@ const rowsT = () => (shared.cs.transfers ? shared.cs.transfers.rows : []);
     const m = small(b, { matchStatus: 'pending' }); b.comp.rows.push(rc({ amount: 3000 })); await b.F.hgcashAutoCarga({ movement: { ...m }, comprobante: { ...b.c() }, mode: 'auto' }); await tick();
     t(`B4 (${mode}): ${mode === 'block' ? 'frenada por el registro ⇒ no se pide cargar la suma a mano' : 'la nota de siempre no cambia'}`, b.has(/PERO el monto es menor/) === 1 && b.has(/Pedile al cliente que envíe la diferencia/) === (mode === 'off' ? 1 : 0) && b.has(/No la cargues a mano/) === (mode === 'off' ? 0 : 1) && btn(b.m('m1')), [b.notes, b.m('m1')]);
   }
+  // ══ #1182: devolución / carga SIN RESPUESTA (siempre: registro apagado salvo donde se dice) ══
+  const RF = 'POST /api/admin/hgcash/movements/:movementId/refund', devolver = (x, body) => x.call(RF, body, { params: { movementId: 'm1' }, as: 'caja1', role: 'depositor' }), CF = 'POST /api/admin/deposit-reviews/:id/confirm', confirmar = (x, body) => x.call(CF, body || {}, { params: { id: 'c1' }, as: 'caja1' });
+  const BANKLOST = { ok: false, error: 'timeout of 30000ms exceeded' }, BANKNO = { ok: false, error: 'HTTP 422', httpStatus: 422 }, carga = (x, body) => x.call(DEP, Object.assign({ userId: 'u1', amount: 3000 }, body), { as: 'caja1' });
+  const one = (mode) => { const x = pair(mode || 'off')[0]; x.scope.getMinDepositArs = async () => 5000; x.scope._hgMovementAutoOff = () => null; return x; };
+  // normal: no deja marca ni cambia nada
+  a = one(); await a.load('m1'); t('1182: carga automática normal ⇒ sin marca', a.paid.length === 1 && !a.m('m1').opDoubt && a.m('m1').matchStatus === 'auto_charged');
+  a = one(); bank(a); small(a); r = await devolver(a); t('1182: devolución normal ⇒ sin marca, sin preguntas', r.code === 200 && a.m('m1').matchStatus === 'refunded' && !a.m('m1').opDoubt && a.has(/CONFIRMÓ/) === 0, r);
+  a = one(); small(a, { amount: 5000 }); r = await carga(a, { amount: 5000 }); t('1182: carga a mano normal ⇒ sin marca, sin preguntas', r.code === 200 && a.m('m1').matchStatus === 'manual_charged' && !a.m('m1').opDoubt && a.has(/CONFIRMÓ/) === 0, a.m('m1'));
+  // la marca va ANTES de llamar
+  a = one(); let seen = null; bank(a, () => { seen = structuredClone(a.m('m1').opDoubt); return { ok: true, data: {} }; }); small(a); await devolver(a); t('1182: la marca (tipo, fecha, quién) se escribe ANTES de llamar al banco', seen && seen.refund.by === 'caja1' && seen.refund.at instanceof Date);
+  a = one(); a.plat = async () => { seen = structuredClone(a.m('m1').opDoubt); return YES; }; await a.load('m1'); t('1182: …y antes de llamar a la plataforma', seen.charge.by === 'automática');
+  // devolución dudosa ⇒ cargar a mano pregunta
+  for (const how of ['modal', 'Confirmar', 'Confirmar con otro monto']) {
+    a = one(); bank(a, () => BANKLOST); small(a); a.comp.rows.push(rc({ amount: 3000, matchedMovementId: 'm1' })); await devolver(a); const go = (body) => (how === 'modal' ? carga(a, body) : confirmar(a, Object.assign(how === 'Confirmar' ? {} : { amount: 6000 }, body)));
+    r = await go(); t(`1182 devolución sin respuesta + ${how} ⇒ 409 propio, no carga`, r.code === 409 && r.j.code === 'REFUND_UNCERTAIN' && r.j.canForce === true && /^Se intentó DEVOLVER \$3\.000 y el banco no contestó\. Mirá en el banco si salió antes de cargar\./.test(r.j.error) && a.refs.length === 0 && a.c().reviewStatus === 'pending', r);
+    r = await go({ doubtForce: true }); t(`1182 …confirmando (${how}) ⇒ carga, limpia la marca y queda quién confirmó`, r.code === 200 && a.paid.length === 1 && !a.m('m1').opDoubt && a.has(/caja1 CONFIRMÓ cargar/) === 1 && a.has(/ENTRÓ\. La devolución que había quedado sin respuesta la dio por NO salida caja1/) === 1, [r, a.notes, a.m('m1')]);
+  }
+  a = one(); small(a, { matchStatus: 'refunding', opDoubt: { refund: { at: new Date(), by: 'auto' } } }); r = await carga(a); t('1182: devolución a medias (proceso cortado) ⇒ la carga a mano también pregunta', r.code === 409 && r.j.code === 'REFUND_UNCERTAIN', r);
+  a = one(); bank(a, () => BANKNO); small(a); await devolver(a); r = await carga(a); t('1182: devolución con rechazo CLARO ⇒ sin marca, se carga sin preguntar', r.code === 200 && a.paid.length === 1);
+  a = one(); bank(a, (i) => (i === 1 ? BANKLOST : BANKNO)); small(a); await devolver(a); await devolver(a); t('1182: sin respuesta y después rechazo claro ⇒ la marca queda', !!a.m('m1').opDoubt.refund);
+  { a = one(); const outs = bank(a, (i) => (i === 1 ? BANKLOST : { ok: false, error: 'HTTP 409 duplicate', httpStatus: 409 })); small(a); await devolver(a); r = await devolver(a); t('1182: reintentar la MISMA devolución no pregunta, usa el mismo externalID y limpia al confirmar', r.code === 200 && outs.length === 2 && outs[0].externalID === outs[1].externalID && a.m('m1').matchStatus === 'refunded' && !a.m('m1').opDoubt, [r, outs]); }
+  // carga dudosa ⇒ devolver pregunta
+  for (const how of ['automática', 'a mano']) {
+    a = one(); const outs = bank(a); a.plat = async () => LOST; if (how === 'automática') { await a.load('m1', { amount: 3000, fromCBU: CBU, matchedUsername: 'juan1' }); a.m('m1').matchStatus = 'needs_review'; } else { small(a); await carga(a); }
+    r = await devolver(a); t(`1182 carga ${how} sin respuesta + Devolver ⇒ 409 propio, no sale plata`, r.code === 409 && r.j.code === 'CHARGE_UNCERTAIN' && r.j.canForce === true && /^Se intentó CARGAR \$3\.000 y la plataforma no contestó\. Mirá el saldo del cliente antes de devolver\./.test(r.j.error) && outs.length === 0 && a.m('m1').matchStatus === 'needs_review', [r, a.m('m1')]);
+    r = await devolver(a, { doubtForce: true }); t(`1182 …confirmando ⇒ devuelve, limpia la marca y queda quién confirmó (${how})`, r.code === 200 && outs.length === 1 && a.m('m1').matchStatus === 'refunded' && !a.m('m1').opDoubt && a.has(/caja1 CONFIRMÓ devolver/) === 1 && a.has(/la dio por NO entrada caja1/) === 1, [r, a.notes]);
+  }
+  a = one(); a.plat = async () => NO; await a.load('m1'); t('1182: carga con rechazo claro ⇒ sin marca', !(a.m('m1').opDoubt || {}).charge);
+  a = one(); a.plat = async () => LOST; await a.load('m1'); a.plat = async () => YES; await a.load('m1'); t('1182: reintentar la MISMA carga sigue como siempre (misma reference) y limpia la marca', a.paid.length === 1 && a.refs[0] === a.refs[1] && !a.m('m1').opDoubt);
+  // automáticos: nunca cruzan
+  a = one(); await a.load('m1', { opDoubt: { refund: { at: new Date(), by: 'auto' } } }); t('1182 automático: con una devolución sin respuesta NO se carga sola; a revisión con nota', a.refs.length === 0 && a.m('m1').matchStatus === 'needs_review' && a.c().bankMatchStatus === 'needs_review' && a.has(/NO se cargó sola/) === 1 && a.charge.rows.length === 0, a.m('m1'));
+  { a = one(); const outs = bank(a); const m = small(a, { matchStatus: 'pending', opDoubt: { charge: { at: new Date(), by: 'automática' } } }); a.comp.rows.push(rc({ amount: 3000 })); await a.F.hgcashAutoCarga({ movement: { ...m }, comprobante: { ...a.c() }, mode: 'auto' }); await tick();
+    t('1182 automático: con una carga sin respuesta NO se devuelve sola; a revisión con nota y con el botón', outs.length === 0 && a.refs.length === 0 && btn(a.m('m1')) && a.has(/NO se devolvió sola/) === 1 && a.has(/PERO el monto es menor/) === 0, [a.m('m1'), a.notes]); }
+  a = one(); await a.adv(); a.mov.rows.push(mk('m1', { matchStatus: 'pending', opDoubt: { refund: { at: new Date(), by: 'auto' } } })); r = await verify(a); t('1182 automático: tampoco verifica sola una adelantada', r === false && a.m('m1').matchStatus === 'needs_review' && a.c('adv1').advance.status === 'unverified' && a.c('adv1').advance.movementId === null);
+  // nota de la devolución automática sin respuesta
+  a = one(); bank(a, () => BANKLOST); { const m = small(a, { matchStatus: 'pending' }); a.comp.rows.push(rc({ amount: 3000 })); await a.F.hgcashAutoCarga({ movement: { ...m }, comprobante: { ...a.c() }, mode: 'auto' }); await tick(); }
+  t('1182: devolución automática sin respuesta ⇒ la nota manda a mirar el banco, no a cargar a mano', a.has(/PRIMERO mirá en el banco/) === 1 && a.has(/cargá la suma a mano/) === 0 && a.m('m1').opDoubt.refund.by === 'auto' && btn(a.m('m1')), a.notes);
+  // sin poder leer / escribir la marca: la carga normal no se frena
+  for (const how of ['automática', 'a mano']) {
+    a = one(); const u0 = a.mov.updateOne, f0 = a.mov.findOne; a.mov.updateOne = async (q, u, o) => { if (Object.keys(q).some((k) => /opDoubt/.test(k))) throw new Error('base'); return u0(q, u, o); }; a.mov.findOne = (q) => { if (/_opDoubt/.test(new Error().stack)) throw new Error('base'); return f0(q); }; if (how === 'a mano') a.scope.getHgcashConfig = async () => { throw new Error('base'); };
+    if (how === 'automática') await a.load('m1'); else { small(a); r = await carga(a); } t(`1182: sin poder leer ni escribir la marca, la carga ${how} sale igual`, a.paid.length === 1, a.logs);
+  }
+  // los dos motivos a la vez (registro prendido)
+  a = one('block'); b = mkApp('b.com'); await b.ledger.claim('b.com', ['c:' + COELSA], { username: 'juan1' }); small(a, { opDoubt: { refund: { at: new Date(), by: 'auto' } } }); const c1 = await carga(a), c2 = await carga(a, { doubtForce: true }), c3 = await carga(a, { sharedForce: true }), c4 = await carga(a, { doubtForce: true, sharedForce: true });
+  t('1182: duda Y registro ⇒ se preguntan los dos, cada uno con su código', c1.j.code === 'REFUND_UNCERTAIN' && c2.j.code === 'SHARED_TAKEN' && c3.j.code === 'REFUND_UNCERTAIN' && c4.code === 200 && a.paid.length === 1, [c1, c2, c3, c4]);
+  t('1182: …y como dijo que es OTRA transferencia, la marca de ésa queda', !!a.m('m1').opDoubt.refund && a.m('m1').matchStatus === 'needs_review');
+  { // panel: código real de admin.js con respuestas simuladas
+    const A = fs.readFileSync(path.join(root, 'public/adminprivado2026/admin.js'), 'utf8'), cutA = (h) => { const i = A.indexOf(h); return A.slice(i, A.indexOf('\n}\n', i) + 3); };
+    const run = async (fn, args, replies) => { const sent = [], asked = []; const rep = () => { const x = replies.shift(); return { ok: x[0] === 200, status: x[0], json: async () => x[1] }; }; const f = async (u, o) => { sent.push(JSON.parse((o && o.body) || '{}')); return rep(); }; const el = { value: '3000' };
+      const env2 = { fetch: f, authFetch: f, document: { getElementById: () => el, querySelectorAll: () => [], querySelector: () => null }, window: { confirm: (m) => { asked.push(m); return true; } }, confirm: (m) => { asked.push(m); return true; }, setButtonLoading() {}, showToast() {}, formatMoney: String, API_URL: '', currentToken: '', selectedUserId: 'u1', encodeURIComponent, JSON, Object, Number, parseFloat, Error, console, undefined };
+      const sc = new Proxy(env2, { has: (o, k) => typeof k === 'string' && k !== 'a', get: (o, k) => (k === Symbol.unscopables ? undefined : k in o ? o[k] : stub()) }); await new Function('S', 'a', `with (S) { ${cutA(fn)}\nreturn ${fn.match(/function (\w+)/)[1]}(...a); }`)(sc, args); return { sent, asked }; };
+    const DB = [409, { code: 'REFUND_UNCERTAIN', canForce: true, error: 'Se intentó DEVOLVER' }], SH = [409, { code: 'SHARED_TAKEN', canForce: true, error: 'otra app' }], OK = [200, { success: true }];
+    let p = await run('async function handleDeposit(', [], [DB, SH, OK]); t('1182 panel (modal): pregunta los dos motivos por separado y manda las dos confirmaciones', p.asked.length === 2 && p.sent.length === 3 && !p.sent[1].sharedForce && p.sent[1].doubtForce === true && p.sent[2].doubtForce === true && p.sent[2].sharedForce === true && p.sent[2].allowRepeat === true, p);
+    p = await run('async function drvConfirmFetch(', ['c1', { amount: 3000 }], [DB, SH, OK]); t('1182 panel (Confirmar): igual', p.asked.length === 2 && p.sent[2].doubtForce === true && p.sent[2].sharedForce === true && p.sent[2].amount === 3000, p);
+    p = await run('async function refundBelowMin(', ['m1', 3000], [[409, { code: 'CHARGE_UNCERTAIN', canForce: true, error: 'Se intentó CARGAR' }], OK]); t('1182 panel (Devolver): pregunta y manda la confirmación', p.asked.length === 2 && p.sent[1].doubtForce === true, p);
+    p = await run('async function refundBelowMin(', ['m1', 3000], [OK]); t('1182 panel: sin duda, una sola pregunta como siempre', p.asked.length === 1 && p.sent.length === 1, p);
+  }
   // bajas
   for (const status of ['verified', 'rejected']) { [a, b] = pair(); await b.adv(); b.c('adv1').advance.status = status; await a.load('m1'); b.mov.rows.push(mk('m1', { matchStatus: 'pending' })); await b.F._sharedSyncTick(); t(`baja: adelantada "${status}" a mano y la transferencia la cargó otra app ⇒ alerta`, b.has(/PRIORIDAD ALTA — POSIBLE CARGA DOBLE/) === 1); }
   [a] = pair(); a.mov.rows.push(mk('m1', { matchStatus: 'redirected', platformChosenAt: new Date() }), mk('m2', { coelsaCode: null, matchStatus: 'refunded', refundedAt: new Date() })); await a.F._sharedSyncTick(); t('baja: lo devuelto se anota; lo DERIVADO no (se carga en otra página del registro)', rowsT().length === 1 && rowsT()[0].state === 'charged' && !a.m('m1').sharedSync && a.m('m2').sharedSync === 'ok', rowsT());
@@ -341,7 +398,7 @@ const rowsT = () => (shared.cs.transfers ? shared.cs.transfers.rows : []);
   for (const x of rowsT()) x.at = new Date(Date.now() - 3600000); r = await b.call(S + '/release', { movementId: 'm1' }); t('🔓 Soltar: pasado ese tiempo sí, y limpia el motivo', r.j.released === 2 && b.m('m1').chargeError === null);
   const idx = fs.readFileSync(path.join(root, 'public/adminprivado2026/index.html'), 'utf8'), adm = fs.readFileSync(path.join(root, 'public/adminprivado2026/admin.js'), 'utf8');
   t('panel: la tarjeta está en 🏛️ Bancos (junto a CBU por DNI), oculta de fábrica, y no en COMANDOS', idx.indexOf('id="sharedLedgerForm" style="display:none') > idx.indexOf('id="dniCbuForm"') && idx.split('id="sharedLedgerForm"').length === 2 && ['sharedLedgerEnabled', 'sharedLedgerMode', 'sharedLedgerSaveBtn', 'sharedLedgerState', 'sharedLedgerEvents'].every((i) => idx.includes(`id="${i}"`)) && /loadSharedLedger\(\)/.test(adm.slice(adm.indexOf('async function loadBanksConfigSection() {'), adm.indexOf('async function loadBanksConfigSection() {') + 900)));
-  t('panel: forzar manda sharedForce Y allowRepeat (el primer intento ya contó para los 90 s)', /return await handleDeposit\(true, true\)/.test(adm) && /sharedForce: sharedForce === true \|\| undefined/.test(adm) && /Object\.assign\(\{\}, body, \{ sharedForce: true \}\)/.test(adm));
+  t('panel: forzar manda sharedForce Y allowRepeat (el primer intento ya contó para los 90 s)', /return await handleDeposit\(true, true, doubtForce\)/.test(adm) && /sharedForce: sharedForce === true \|\| undefined/.test(adm) && /Object\.assign\(\{\}, body, \{ sharedForce: true \}\)/.test(adm));
 
   // ── todo camino que acredita una transferencia pasa por el registro ──
   const callers = srv.split('\n').map((l) => l.match(/await _depositWithBonus\(/) ? l : null).filter(Boolean).length;

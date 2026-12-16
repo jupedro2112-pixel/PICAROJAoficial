@@ -3595,7 +3595,7 @@ async function sendCBU() {
     }
 }
 
-async function handleDeposit(allowRepeat, sharedForce) {
+async function handleDeposit(allowRepeat, sharedForce, doubtForce) {
     const amount = parseFloat(document.getElementById('depositAmount').value);
     const bonus = parseFloat(document.getElementById('depositBonus').value) || 0;
     const description = document.getElementById('depositDesc').value;
@@ -3630,6 +3630,7 @@ async function handleDeposit(allowRepeat, sharedForce) {
                 platform: (document.getElementById('depositPlatform') && document.getElementById('depositPlatform').value) || undefined,
                 bankAccount: (document.getElementById('depositBankAccount') && document.getElementById('depositBankAccount').value) || 'main', // #1001
                 allowRepeat: allowRepeat === true || undefined, // #995
+                doubtForce: doubtForce === true || undefined, // #1182: miró en el banco que la devolución sin respuesta no salió
                 sharedForce: sharedForce === true || undefined // #1181: el agente ya vio el aviso "ya cargada en otra app" y confirmó
             })
         });
@@ -3639,14 +3640,21 @@ async function handleDeposit(allowRepeat, sharedForce) {
         // #995: el server frena la MISMA carga repetida en 90 s (doble clic / reenvío); si es una carga nueva de verdad, se confirma y va.
         if (response.status === 409 && data && data.code === 'DUP_DEPOSIT') {
             setButtonLoading(confirmBtn, false, 'Confirmar Depósito');
-            if (window.confirm('⚠️ ' + data.error + '\n\n¿Cargar OTRA VEZ $' + amount.toLocaleString('es-AR') + '?')) return await handleDeposit(true);
+            if (window.confirm('⚠️ ' + data.error + '\n\n¿Cargar OTRA VEZ $' + amount.toLocaleString('es-AR') + '?')) return await handleDeposit(true, sharedForce, doubtForce);
             showToast('Carga repetida cancelada (no se acreditó dos veces).', 'info');
+            return;
+        }
+        // #1182: esa transferencia se intentó DEVOLVER y el banco no contestó. Es OTRA pregunta que la del registro: si se dan las dos, se hacen las dos.
+        if (response.status === 409 && data && data.code === 'REFUND_UNCERTAIN' && data.canForce && doubtForce !== true) {
+            setButtonLoading(confirmBtn, false, 'Confirmar Depósito');
+            if (window.confirm('⚠️ ' + data.error + '\n\n¿Miraste en el banco y la devolución NO salió? Aceptar = cargar (queda anotado quién confirmó).')) return await handleDeposit(true, sharedForce, true);
+            showToast('No se cargó: primero mirá en el banco si la devolución salió.', 'info');
             return;
         }
         // #1181: esa transferencia ya la cargó (o la tomó) otra app. Si es OTRA, va con sharedForce (y allowRepeat: el primer intento ya contó para los 90 s).
         if (response.status === 409 && data && data.code === 'SHARED_TAKEN' && data.canForce && sharedForce !== true) {
             setButtonLoading(confirmBtn, false, 'Confirmar Depósito');
-            if (window.confirm('🔗 ' + data.error + '\n\n¿Verificaste que es OTRA transferencia y la querés cargar igual?')) return await handleDeposit(true, true);
+            if (window.confirm('🔗 ' + data.error + '\n\n¿Verificaste que es OTRA transferencia y la querés cargar igual?')) return await handleDeposit(true, true, doubtForce);
             showToast('No se cargó: figura en otra app.', 'info');
             return;
         }
@@ -20036,6 +20044,13 @@ async function drvConfirmFetch(id, body) {
         r = await authFetch('/api/admin/deposit-reviews/' + encodeURIComponent(id) + '/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         j = await r.json().catch(() => ({}));
     }
+    // #1182: se intentó DEVOLVER y el banco no contestó. Pregunta aparte de la del registro (si se dan las dos, se hacen las dos).
+    if (r.status === 409 && j && j.code === 'REFUND_UNCERTAIN' && j.canForce) {
+        if (!confirm('⚠️ ' + j.error + '\n\n¿Miraste en el banco y la devolución NO salió? Aceptar = cargar (queda anotado quién confirmó).')) return { r, j };
+        body = Object.assign({}, body, { doubtForce: true });
+        r = await authFetch('/api/admin/deposit-reviews/' + encodeURIComponent(id) + '/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        j = await r.json().catch(() => ({}));
+    }
     // #1181: figura en otra app. Si el server deja (no es la transferencia de ESTE comprobante) y el agente dice que es otra, va con sharedForce.
     if (r.status === 409 && j && j.code === 'SHARED_TAKEN' && j.canForce && confirm('🔗 ' + j.error + '\n\n¿Verificaste que es OTRA transferencia y la querés cargar igual?')) {
         r = await authFetch('/api/admin/deposit-reviews/' + encodeURIComponent(id) + '/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({}, body, { sharedForce: true })) });
@@ -20163,8 +20178,14 @@ async function spBelowMinBanner(userId) {
 async function refundBelowMin(movementId, amount) {
     if (!confirm('¿Devolver $' + Number(amount || 0).toLocaleString('es-AR') + ' al CBU de origen por hgcash? Se le avisa al cliente por Soporte y la transferencia queda marcada como devuelta.')) return;
     try {
-        const r = await authFetch('/api/admin/hgcash/movements/' + encodeURIComponent(movementId) + '/refund', { method: 'POST' });
-        const j = await r.json().catch(function () { return {}; });
+        const url = '/api/admin/hgcash/movements/' + encodeURIComponent(movementId) + '/refund';
+        let r = await authFetch(url, { method: 'POST' });
+        let j = await r.json().catch(function () { return {}; });
+        if (r.status === 409 && j.code === 'CHARGE_UNCERTAIN' && j.canForce) { // #1182: se intentó CARGAR y la plataforma no contestó
+            if (!confirm('⚠️ ' + j.error + '\n\n¿Miraste el saldo y la carga NO entró? Aceptar = devolver (queda anotado quién confirmó).')) return;
+            r = await authFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ doubtForce: true }) });
+            j = await r.json().catch(function () { return {}; });
+        }
         if (!r.ok) { showToast(j.error || 'No se pudo devolver', 'error'); return; }
         showToast(j.already ? 'Ya estaba devuelta' : '✅ Devolución enviada. Se le avisó al cliente.', 'success');
         if (typeof _spSelected !== 'undefined' && _spSelected && _spSelected.userId) { spBelowMinBanner(_spSelected.userId); spLoadMessages(_spSelected.userId, false); }

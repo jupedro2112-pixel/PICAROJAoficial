@@ -296,6 +296,10 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
   IGUALES en todas las apps: no tocarlas en una sola. `BANK_SHARED_URI` nunca en un log, el panel ni el repo. Cada AWS necesita su nombre (`SITE_URL` o
   `BANK_SHARED_APP`). Una adelantada con `advance.shSent` distinto de `false` pudo salir: no frenarla. No renombrar `// ===== #251 REGISTRO COMPARTIDO =====` / su
   `fin`. Detalle en `docs/ARCHITECTURE.md` → "🔗 Registro compartido". Test: `node scripts/test-shared-ledger.js`.
+- **Devolución / carga sin respuesta (#1182; SIEMPRE activo, sin llave):** todo camino NUEVO que cargue o devuelva una transferencia del banco escribe
+  `_opDoubtMark(movementId, 'charge' | 'refund', quién)` ANTES de llamar, y `_opDoubtClear` solo con éxito o con un rechazo claro de ese primer intento. Uno
+  automático lee antes la marca CONTRARIA (`_opDoubtRead`) y, si está, va a revisión: nunca cruza solo. A mano contesta 409 `REFUND_UNCERTAIN` / `CHARGE_UNCERTAIN` y se
+  confirma con `doubtForce` (no mezclarlo con `sharedForce`). No renombrar `// ===== #1182 INTENTO SIN RESPUESTA =====` / su `fin`. Test: `node scripts/test-shared-ledger.js`.
 - **Listas por URL del `adminMiddleware` (#1173c / #1173d):** `OWNER_ONLY_MUTATIONS` / `STAFF_DENY_MUTATIONS` se comparan contra
   `_authzPath(req)` (= `baseUrl + path`, lo que Express usó para RUTEAR), nunca contra el texto de `req.originalUrl`: con `#x`, una URL
   absoluta o una barra invertida el texto no coincidía y Express atendía la ruta igual (un admin que no era el dueño cambiaba el CBU de todos).
