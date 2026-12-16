@@ -294,9 +294,9 @@ function _sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 /** Espera a que haya lugar en la ventana de rate limit DE ESA KEY.
  *  Devuelve false si esperar sería excesivo. */
-async function _acquireSlot(laneKey, priority) {
+async function _acquireSlot(laneKey, priority, maxWaitMs) {
   const lane = laneKey || 'master';
-  const deadline = Date.now() + MAX_QUEUE_WAIT_MS;
+  const deadline = Date.now() + (maxWaitMs != null && Number(maxWaitMs) >= 0 ? Number(maxWaitMs) : MAX_QUEUE_WAIT_MS); // #1179 REEMBOLSO-LENTO: el reclamo pide una espera corta
   for (;;) {
     const now = Date.now();
     const arr = (_laneTimestamps.get(lane) || []).filter((t) => now - t < WINDOW_MS);
@@ -500,7 +500,7 @@ function _parseRetryAfter(headers) {
  * @param {boolean} [opts.readOnly]     lectura pura → si hay key de consultas y la request
  *                                      iría por la MASTER, firma con la de consultas (cupo aparte)
  */
-async function _request({ method, path, body, label, retryable = true, username = null, apiKey = null, readOnly = false, timeoutMs = null }) {
+async function _request({ method, path, body, label, retryable = true, username = null, apiKey = null, readOnly = false, timeoutMs = null, maxQueueWaitMs = null }) {
   if (!isEnabled()) {
     logger.error('[girox] GIROX_API_URL / GIROX_API_KEY no configurados');
     return { ok: false, error: 'La plataforma no está configurada. Avisale al soporte.', code: 'not_configured', httpStatus: null };
@@ -541,7 +541,7 @@ async function _request({ method, path, body, label, retryable = true, username 
     const _lane = keyOverride || getApiKey();
     const _um = _usageOf(_lane);
     const _t0 = Date.now();
-    const _gotSlot = await _acquireSlot(_lane, _MONEY_LABEL_RX.test(String(label || '')));
+    const _gotSlot = await _acquireSlot(_lane, _MONEY_LABEL_RX.test(String(label || '')), maxQueueWaitMs);
     const _waited = Date.now() - _t0;
     if (_waited > _um.waitMax) _um.waitMax = _waited;
     if (_gotSlot) { _um.n++; const _op = _usageOp(label); _um.ops.set(_op, (_um.ops.get(_op) || 0) + 1); } else _um.noSlot++;
@@ -723,6 +723,23 @@ const _statsCache = new Map();         // "user|from|to" → { data, ts }
 // #1003 (velocidad): un rango YA CERRADO (termina antes de hoy, hora ART) no cambia ⇒ 30 min; y dos pedidos iguales a la vez salen UNA vez.
 const STATS_CLOSED_TTL_MS = _numEnv('GIROX_STATS_CLOSED_CACHE_MS', 30 * 60000);
 const _statsInflight = new Map();
+// #1179 REEMBOLSO-LENTO (réplica #278 de BUFFALOGIROX): ÚLTIMA lectura buena por clave, SIN vencimiento, solo para MOSTRAR
+// (opts.staleOk). La pantalla de reembolsos de los jugadores que más juegan pedía todo el mes anterior y se cortaba a los 20 s ⇒ el
+// perfil mostraba $0. Los rangos del perfil son períodos CERRADOS: mostrar la última lectura buena es lo correcto. Tope de tamaño
+// (borra la más vieja). NUNCA se usa para pagar: los reclamos piden `fresh:true` y no pasan staleOk.
+const _statsLastGood = new Map();
+const STATS_LAST_GOOD_MAX = 20000;
+// Con una lectura buena guardada la pantalla la recibe AL INSTANTE y, si tiene más de 10 min, se refresca en segundo plano (una sola
+// vez por clave a la vez, un solo intento de 50 s; si falla, no se reintenta antes de 3 min por clave). Sin lectura guardada: UNA
+// lectura larga de fondo por clave (50 s, sin reintentos); la pantalla la espera ~18 s y si no llegó contesta sin dato
+// (`code:'pending'`) mientras la lectura sigue y deja guardado el valor para la próxima apertura.
+const STATS_LAST_GOOD_REFRESH_MS = 10 * 60 * 1000;
+const STATS_BG_TIMEOUT_MS = 50000;
+const STATS_SCREEN_WAIT_MS = 18000;
+const STATS_REFRESH_FAIL_COOLDOWN_MS = 3 * 60 * 1000;
+const _statsRefreshing = new Set();
+const _statsRefreshFailAt = new Map();
+const _statsLongReads = new Map(); // statsKey → promesa de la lectura larga en vuelo
 
 /** Borra el saldo cacheado de un usuario (se llama tras cada operación de plata)
  *  y registra CUÁNDO se invalidó, para que una lectura que venía en vuelo no
@@ -1644,6 +1661,7 @@ async function getPlayerStats(username, fromDate, toDate, label = 'stats', opts 
   if (!(opts && opts.fresh)) {
     const _c = _statsCache.get(_statsKey);
     if (_c && (Date.now() - _c.ts) < (_closed ? STATS_CLOSED_TTL_MS : STATS_CACHE_TTL_MS)) return _c.data;
+    if (opts && opts.staleOk && !opts.includeRaw) return _getPlayerStatsStaleOk(username, fromDate, toDate, label, _statsKey); // #1179
     const _f = !(opts && opts.includeRaw) && _statsInflight.get(_statsKey);
     if (_f) return _f;
   }
@@ -1652,13 +1670,50 @@ async function getPlayerStats(username, fromDate, toDate, label = 'stats', opts 
   _statsInflight.set(_statsKey, _p);
   return _p;
 }
+// #1179 REEMBOLSO-LENTO: solo PANTALLA (staleOk sin fresh). Nunca llega a un pago: los reclamos van con `fresh:true`.
+async function _getPlayerStatsStaleOk(username, fromDate, toDate, label, _statsKey) {
+  const lg = _statsLastGood.get(_statsKey);
+  if (lg) {
+    const age = Date.now() - lg.ts;
+    const failAt = _statsRefreshFailAt.get(_statsKey) || 0;
+    if (age > STATS_LAST_GOOD_REFRESH_MS && !_statsRefreshing.has(_statsKey) && Date.now() - failAt > STATS_REFRESH_FAIL_COOLDOWN_MS) {
+      _statsRefreshing.add(_statsKey);
+      getPlayerStats(username, fromDate, toDate, label, { fresh: true, retryable: false, timeoutMs: STATS_BG_TIMEOUT_MS })
+        .then((r) => { if (r && r.success) _statsRefreshFailAt.delete(_statsKey); else _statsRefreshFailAt.set(_statsKey, Date.now()); })
+        .catch(() => { _statsRefreshFailAt.set(_statsKey, Date.now()); })
+        .finally(() => _statsRefreshing.delete(_statsKey));
+    }
+    return age > STATS_LAST_GOOD_REFRESH_MS ? Object.assign({}, lg.data, { stale: true, staleAt: lg.ts }) : lg.data;
+  }
+  // Sin lectura guardada: UNA lectura larga por clave (sigue aunque la pantalla ya haya contestado).
+  let longRead = _statsLongReads.get(_statsKey);
+  if (!longRead) {
+    longRead = getPlayerStats(username, fromDate, toDate, label, { fresh: true, retryable: false, timeoutMs: STATS_BG_TIMEOUT_MS })
+      .catch((e) => ({ success: false, error: (e && e.message) || 'error', code: 'exception' }))
+      .finally(() => _statsLongReads.delete(_statsKey));
+    _statsLongReads.set(_statsKey, longRead);
+  }
+  let timer = null;
+  const waited = await Promise.race([
+    longRead,
+    new Promise((resolve) => { timer = setTimeout(() => resolve(null), STATS_SCREEN_WAIT_MS); })
+  ]);
+  if (timer) clearTimeout(timer);
+  if (waited) return waited;
+  return { success: false, error: 'La plataforma está calculando tu período. Volvé a abrir en un momento.', code: 'pending' };
+}
 async function _getPlayerStatsNet(username, from, to, label, opts, _statsKey) {
   const r = await _request({
     method: 'get',
     path: `/players/${encodeURIComponent(String(username))}/stats?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
     label: `${label}(${username}, ${from} → ${to})`,
     username,
-    readOnly: true
+    readOnly: true,
+    // #1179 REEMBOLSO-LENTO (opt-in): espera por request, un solo intento y cola corta (el reclamo tiene que contestar antes del
+    // corte de 60 s de nginx). Sin opts = lo de siempre (20 s, reintentos, cola de 30 s).
+    timeoutMs: (opts && opts.timeoutMs) || null,
+    retryable: !(opts && opts.retryable === false),
+    maxQueueWaitMs: (opts && opts.maxQueueWaitMs != null) ? opts.maxQueueWaitMs : null
   });
 
   if (!r.ok) return { success: false, error: r.error, code: r.code, httpStatus: r.httpStatus };
@@ -1690,6 +1745,10 @@ async function _getPlayerStatsNet(username, from, to, label, opts, _statsKey) {
   };
   if (opts && opts.includeRaw) out.raw = d; // diagnóstico (stats-raw del panel)
   _statsCache.set(_statsKey, { data: out, ts: Date.now() }); // solo se cachea el éxito
+  if (!(opts && opts.includeRaw)) { // #1179: última lectura buena (sin vencimiento, con tope de tamaño) — solo para MOSTRAR
+    _statsLastGood.delete(_statsKey); _statsLastGood.set(_statsKey, { data: out, ts: Date.now() });
+    if (_statsLastGood.size > STATS_LAST_GOOD_MAX) _statsLastGood.delete(_statsLastGood.keys().next().value);
+  }
   return out;
 }
 

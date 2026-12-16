@@ -16165,3 +16165,29 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
   (con reintentos, 20 s, falla toda la tanda). El test simula además `giroxSimulator` (#616, carga mongoose).
 - **Tests:** `node scripts/test-vip-partial.js` 7 OK. Suite completa OK salvo los 3 de siempre (`test-server-boot`, `test-sorteos-front`,
   `test-sorteos-server`). Sin `function` duplicadas en `server.js`. Env nueva opcional `VIP_STATS_TIMEOUT_MS` (ARCHITECTURE).
+
+### 1179. 💸 Reembolsos — la pantalla mostraba $0 a los que más juegan y el cobro fallaba (réplica #278 de BUFFALOGIROX)
+- **Problema:** `/api/refunds/status` lee el netwin del día / semana / mes anterior con `getPlayerStats`; para los jugadores grandes el
+  mes entero tardaba más de 20 s ⇒ fallo ⇒ el perfil mostraba $0. El reclamo (lee con `fresh:true`) podía fallar una y otra vez
+  ("probá en unos minutos") o, con los reintentos, pasar el corte de 60 s de nginx (el cliente veía "error" y la plata entraba igual;
+  sin pago doble: reference fija por período).
+- **Arreglo (`src/services/giroxService.js`, todo opt-in):**
+  - `getPlayerStats(..., opts)` acepta `staleOk` (SOLO pantalla, nunca con `fresh`): con la última lectura buena guardada
+    (`_statsLastGood`, memoria por instancia, sin vencimiento, tope 20.000 claves) contesta AL INSTANTE; si tiene más de 10 min la
+    refresca por detrás (un intento de 50 s, uno por clave a la vez; si falla, no antes de 3 min — `_statsRefreshFailAt`). Sin lectura
+    guardada: UNA lectura larga de fondo por clave (`_statsLongReads`, 50 s, sin reintentos); la pantalla espera ~18 s y si no llegó
+    contesta `code:'pending'` (sin dato ⇒ $0 ese rato) mientras la lectura sigue y deja guardado el valor.
+  - `timeoutMs`, `retryable` y `maxQueueWaitMs` llegan a `_request` (→ `_acquireSlot(lane, priority, maxWaitMs)`). Sin opts = lo de
+    siempre (20 s, reintentos, cola de 30 s).
+- **server.js:** el helper `_st(...)` de la pantalla pasa `{ staleOk: true }` (la cuenta posterior al período sigue dando 0 sin
+  preguntar, #1138-n); los 3 reclamos leen con `{ fresh: true, retryable: false, timeoutMs: _REFUND_CLAIM_STATS_TIMEOUT_MS,
+  maxQueueWaitMs: 5000 }` (env `REFUND_CLAIM_STATS_TIMEOUT_MS`, 5–40 s, default 35 s). **Un valor viejo NUNCA llega a un pago.**
+- **Diferencias con el origen:** acá `getPlayerStats` es un envoltorio (cache con TTL de 30 min para rangos cerrados #1003 + pedidos
+  en vuelo compartidos) sobre `_getPlayerStatsNet`: la lógica `staleOk` va en `_getPlayerStatsStaleOk`, después del cache y ANTES de
+  compartir un pedido en vuelo normal (que podía tardar ~80 s con reintentos); la lectura buena se guarda en `_getPlayerStatsNet` (no
+  con `includeRaw`). `_acquireSlot` ya tenía `priority` (#1142): el tope de cola es el 3er parámetro. El fallback "devolver lo viejo
+  tras el fallo" del primer commit del origen quedó inalcanzable allá y no se copió.
+- **Visto y NO tocado:** el cobro del rakeback VIP (`vip-rakeback`) lee sin `fresh` (puede usar el cache), igual que en el origen.
+- **Tests:** `node scripts/test-refund-slow.js` 12 OK (simula además `giroxSimulator` #616 y apaga el cache de rangos cerrados). Suite
+  completa OK salvo los 3 de siempre (`test-server-boot`, `test-sorteos-front`, `test-sorteos-server`). Sin `function` duplicadas en
+  `server.js`. Env nueva opcional `REFUND_CLAIM_STATS_TIMEOUT_MS` (ARCHITECTURE).
