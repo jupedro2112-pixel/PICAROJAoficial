@@ -2601,7 +2601,7 @@ clave, único = candado), `receipts`, `unlinked` (cargas a mano sin transferenci
 
 - **Soltar** (`await _sharedRelease`) solo si `_sharedNotCharged(result)` o si no se llegó a llamar a la plataforma. `advance.shSent` guarda eso entre
   intentos de una adelantada (`true` o ausente = pudo salir ⇒ no se frena ni se suelta).
-- **`_sharedSyncTick`** (cada minuto, idempotente): anota todo lo cargado de 7 días (`sharedSync`), de lo más nuevo a lo más viejo, más lo `refunded` / `redirected`; cierra lo pendiente que cargó otra app (no lo que está
+- **`_sharedSyncTick`** (cada minuto, idempotente): anota todo lo cargado de 7 días (`sharedSync`), de lo más nuevo a lo más viejo, más lo `refunded` (lo `redirected` NO: se carga en otra página, que puede estar en el registro); cierra lo pendiente que cargó otra app (no lo que está
   en duda acá: `BankMovement.sharedDoubt`, `SHARED_DOUBT_RE` o `takenFrom` = nosotros), avisa dobles una vez y sube el historial de titulares.
 - **En duda (#1181b):** `_sharedDoubtMark` pone `sharedDoubt` ANTES de la plataforma / el banco y `_sharedDoubtClear` lo saca solo con un rechazo claro del
   primer intento. **En el momento:** `_sharedMarkNow` anota la carga apenas se confirma (sin await); si pisó a otra app, alerta ahí y marca `sharedSync`.

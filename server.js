@@ -8340,11 +8340,12 @@ async function _sharedSyncTick() {
     const since = new Date(Date.now() - SHARED_BACK_MS);
     const done = await BankMovement.find({ direction: 'Inbound', matchStatus: { $in: ['auto_charged', 'manual_charged'] }, createdAt: { $gte: new Date(Date.now() - 30 * 24 * 3600 * 1000) }, chargedAt: { $gte: new Date(Date.now() - SHARED_DONE_MS) }, sharedSync: null }) // createdAt: por el índice
       .sort({ chargedAt: -1 }).limit(200).select('-raw').lean(); // lo MÁS NUEVO primero: es lo que otra app puede estar por cargar (un atraso viejo no lo tapa)
-    // Lo devuelto al origen y lo derivado a otra plataforma también consumió la transferencia.
-    const out = await BankMovement.find({ direction: 'Inbound', matchStatus: { $in: ['refunded', 'redirected'] }, createdAt: { $gte: new Date(Date.now() - SHARED_DONE_MS) }, sharedSync: null }).sort({ createdAt: -1 }).limit(100).select('-raw').lean();
+    // Lo devuelto al origen también consumió la transferencia. Lo DERIVADO (`redirected`) NO se anota: al cliente se lo mandó a otra
+    // página para que se la carguen AHÍ, y esa página puede estar en el registro (la vería "ya cargada" y frenaría una carga legítima).
+    const out = await BankMovement.find({ direction: 'Inbound', matchStatus: 'refunded', createdAt: { $gte: new Date(Date.now() - SHARED_DONE_MS) }, sharedSync: null }).sort({ createdAt: -1 }).limit(100).select('-raw').lean();
     for (const m of done.concat(out)) {
-      const gone = m.matchStatus === 'refunded' ? 'devolución' : m.matchStatus === 'redirected' ? 'derivada a otra plataforma' : null;
-      const r = await sharedLedger.markCharged(app, sharedLedger.transferKeys(m), { amount: Number(m.amount), username: m.matchedUsername || null, via: gone || (m.matchStatus === 'manual_charged' ? 'a mano' : 'automática'), movementId: m.movementId, holder: _sharedNameHash(m.fromName), chargedAt: m.chargedAt || m.refundedAt || m.platformChosenAt || new Date() });
+      const gone = m.matchStatus === 'refunded' ? 'devolución' : null;
+      const r = await sharedLedger.markCharged(app, sharedLedger.transferKeys(m), { amount: Number(m.amount), username: m.matchedUsername || null, via: gone || (m.matchStatus === 'manual_charged' ? 'a mano' : 'automática'), movementId: m.movementId, holder: _sharedNameHash(m.fromName), chargedAt: m.chargedAt || m.refundedAt || new Date() });
       if (r.unavailable) return;
       if (!gone) { const p = await sharedLedger.touchPeople(app, _sharedPeople(m)); if (p.unavailable) return; }
       await _sharedSynced(app, m, r.conflict);
@@ -8373,7 +8374,7 @@ async function _sharedAlertDouble(app, m, c) {
   const amt = `$${Number(m.amount).toLocaleString('es-AR')}`, who = `${c.app}${c.username ? ' (@' + c.username + ')' : ''}`;
   logger.error(`[shared] POSIBLE CARGA DOBLE mov=${m.movementId} ${amt} acá=${m.matchedUsername} y en ${c.app}`);
   sharedLedger.event(app, 'CARGA DOBLE', { other: c.app, otherUser: c.username || null, username: m.matchedUsername || null, amount: Number(m.amount) }).catch(() => {});
-  if (m.matchedUserId) await _emitAdminOnlyChatNote(m.matchedUserId, m.matchedUsername || '', `🔗 🚨 POSIBLE CARGA DOBLE: la transferencia de ${amt} de ${m.fromName || 'este titular'} ${m.matchStatus === 'refunded' ? 'se DEVOLVIÓ' : m.matchStatus === 'redirected' ? 'se derivó a otra plataforma' : 'se cargó'} acá y también figura en ${who}. Verificá y descontá donde no corresponda.`);
+  if (m.matchedUserId) await _emitAdminOnlyChatNote(m.matchedUserId, m.matchedUsername || '', `🔗 🚨 POSIBLE CARGA DOBLE: la transferencia de ${amt} de ${m.fromName || 'este titular'} ${m.matchStatus === 'refunded' ? 'se DEVOLVIÓ' : 'se cargó'} acá y también figura en ${who}. Verificá y descontá donde no corresponda.`);
   try { if (bankAlert.isEnabled()) { const e = bankAlert.esc; await bankAlert.send(`🚨 <b>${e(app)}</b> — POSIBLE CARGA DOBLE entre apps\n${e(amt)} · ${e(m.fromName || '')}\nacá: @${e(m.matchedUsername || '?')} · también en ${e(who)}`); } } catch (_) {}
 }
 async function _sharedBackfillPeople(app) {

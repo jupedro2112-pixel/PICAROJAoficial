@@ -16255,3 +16255,5 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
   (4) Una adelantada frenada por el registro sigue contando en el tope general y frenando los retiros del cliente hasta que alguien la decide.
   (5) Derivada a una plataforma externa que sea OTRA app del registro: allá figura "ya cargada acá" y hay que cargarla a mano, forzando.
 - Test: `node scripts/test-shared-ledger.js` (135 casos).
+- **#1181c — lo DERIVADO no se anota:** una transferencia `redirected` (el cliente eligió una plataforma sin API) se carga en OTRA página,
+  que puede estar en el registro. Anotarla como cargada acá la habría frenado allá. Reemplaza lo que diga #1181b sobre `redirected`.
