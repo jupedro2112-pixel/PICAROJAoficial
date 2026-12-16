@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-15** (#1177b)
+> **Última actualización: 2026-12-16** (#1181)
 
 ## Sesión 2026-11-09
 
@@ -16211,3 +16211,25 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
   cuenta de un jugador homónimo de esa plataforma. No se cambió (SSO fuera del alcance); revisar si hay plataformas secundarias conectadas.
 - **Tests:** `node scripts/test-signup-no-link.js` (nuevo, 22 OK; falla con el server.js anterior). Suite completa OK salvo los 3 de
   siempre (`test-server-boot`, `test-sorteos-front`, `test-sorteos-server`, que ya fallaban antes). Sin `function` duplicadas en `server.js`.
+
+### 1181. 🔗 Registro compartido de transferencias entre apps (réplica #251 de AUTOREEMBOLSOSjygactivo, con las correcciones 251b/251c) — panel v338 — APAGADO de fábrica
+- **Para qué:** varias apps del dueño comparten banco y cada una solo ve sus cargas ⇒ la misma transferencia se podía cargar en dos. Todas anotan en
+  una base común chica (`BANK_SHARED_URI`, secret) antes de acreditar. `src/services/sharedLedger.js` es copia EXACTA del origen (el test fija su sha256).
+- **Dónde se prende:** 🏛️ Bancos — Configuración → 🔗 Registro compartido (solo admin general; guarda sólo el dueño). `Config['sharedledger']` =
+  `{enabled, mode}`: `warn` (avisa y deja seguir) | `block` (frena). Apagado no toca la base común ni deja marcas; la llave se lee cada 30 s.
+- **Caminos que acreditan una transferencia y cómo quedaron:** auto-carga (`_hgcashCreditToPlatform`, por donde terminan webhook, consulta al banco,
+  comprobante, cliente de confianza, Finpro, elección de plataforma, reintentos y recuperación); carga a mano (`_agentDepositHandler`: modal y Confirmar
+  de Cargas pendientes); carga ADELANTADA (`_advanceFinish`) y su verificación (`_advanceVerify`). El reclamo va UNA vez, antes del bono y de la
+  primera llamada a la plataforma. No reclaman (no acreditan una transferencia): carga de prueba, regalos, devoluciones de retiro, redirección a una
+  plataforma sin API, caja, "Llegó" a mano.
+- **Adelantadas:** se reclama por el COELSA LEÍDO del comprobante (la misma clave `c:` que va a traer la transferencia); en "frenar" tampoco se adelanta
+  si el mismo titular ya cargó ese monto en otra app en 24 h. `advance.shSent` dice si la carga pudo salir: si pudo, NUNCA se frena (se termina con
+  la misma reference). "No llegó" no suelta el reclamo: las fichas ya se dieron.
+- **Se suelta solo con un rechazo claro** (`_sharedNotCharged`: códigos locales o 4xx de validación). Este repo no tiene `ambiguous`: timeout, 5xx, sin
+  red, saturación o excepción ⇒ queda tomada acá (esta app reintenta igual, con la misma reference; la otra ve "tomada sin terminar" y a los 30 min un
+  admin la puede soltar con 🔓).
+- **Para activarlo:** cargar `BANK_SHARED_URI` en cada AWS y verificar el NOMBRE que muestra la tarjeta: tiene que ser distinto en cada página
+  (`BANK_SHARED_APP` > `SITE_URL` > `PUBLIC_BASE_URL`). Dos AWS con el mismo nombre no se frenan entre sí. Empezar en modo aviso.
+- **No cubierto:** la devolución de transferencias menores al mínimo (`_refundBelowMinMovement`) no consulta el registro.
+- **Archivos:** `server.js` (bloque `#251 REGISTRO COMPARTIDO` + enganches #1181), `src/services/sharedLedger.js`, `src/models/BankMovement.js` (`sharedSync`,
+  `sharedTakenBy`, índice `direction+matchStatus+createdAt`), panel. Test: `node scripts/test-shared-ledger.js` (75 casos).

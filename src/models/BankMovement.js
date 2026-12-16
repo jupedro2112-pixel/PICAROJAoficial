@@ -88,6 +88,8 @@ const bankMovementSchema = new mongoose.Schema({
   matchedComprobanteId: { type: String, default: null },
   cajaExpenseId: { type: String, default: null }, // #1038: Expense (fondeo/gasto anotado) al que se cruzó este movimiento
   chargeError: { type: String, default: null },
+  sharedSync: { type: String },    // #1181 registro compartido: 'ok' | 'conflict' (sin default: lo pone la sincronización)
+  sharedTakenBy: { type: String }, // #1181: app que ya cargó esta transferencia
   // #693: devolución al CBU de origen (transferencia menor a la carga mínima) por hgcash
   refundedAt: { type: Date, default: null },
   refundHgId: { type: String, default: null },
@@ -111,6 +113,7 @@ const bankMovementSchema = new mongoose.Schema({
 
 // Búsqueda de candidatos para matchear con un comprobante.
 bankMovementSchema.index({ direction: 1, matchStatus: 1, amount: 1, createdAt: -1 });
+bankMovementSchema.index({ direction: 1, matchStatus: 1, createdAt: -1 }); // #1181: recorridas del registro compartido
 
 bankMovementSchema.index({ matchedUserId: 1, createdAt: -1 }); // #957: cargas manuales / radar
 bankMovementSchema.index({ externalId: 1 }, { sparse: true }); // #957: respaldo hgcash cada minuto

@@ -106,6 +106,7 @@ async function _phoneConfirmNoSms(userId, phoneRaw, source) {
   return { ok: true, phone };
 }
 const hgcashPay = require('./src/services/hgcashService');
+const sharedLedger = require('./src/services/sharedLedger'); // #1181 (réplica #251 de AUTOREEMBOLSOS): 🔗 registro compartido de transferencias entre apps
 const dniCbu = require('./src/services/dniCbu'); // #1173 (réplica #242 de AUTOREEMBOLSOS): 🪪 CBU por DNI (reglas puras; el bloque está más abajo)
 const finpro = require('./src/services/finproService'); // #1160 Finpro: segundo banco con API (hasta 3 cuentas), paralelo a hgcash
 const pdfImage = require('./src/services/pdfImageService');
@@ -3173,8 +3174,9 @@ async function _advanceEligible(c, cfg, hg) {
   return { ok: true, user: u, platform: pid, cap };
 }
 async function _advanceCredit(c, el, st) {
+  const _shOn = (await _sharedMode()) !== 'off'; // #1181: marca que la carga todavía NO salió (solo con el registro prendido)
   const claim = await Comprobante.findOneAndUpdate({ id: c.id, advance: null, autoCharged: { $ne: true }, reviewStatus: 'pending', bankMatchStatus: { $in: ['none', 'pending'] }, matchedMovementId: null, toApiBank: { $ne: true } },
-    { $set: { autoCharged: true, advance: { status: 'claiming', at: new Date(), amount: Number(c.amount), why: String(st.why || '').slice(0, 200), platform: el.platform } } }, { new: true }).lean();
+    { $set: { autoCharged: true, advance: { status: 'claiming', at: new Date(), amount: Number(c.amount), why: String(st.why || '').slice(0, 200), platform: el.platform, ...(_shOn ? { shSent: false } : {}) } } }, { new: true }).lean();
   if (!claim) return false;
   // #1152: "una sola sin verificar por cliente" de verdad: si otra instancia reservó otra de este cliente en el mismo momento, las dos se sueltan.
   if (await Comprobante.exists({ userId: claim.userId, id: { $ne: claim.id }, 'advance.status': { $in: ['claiming', 'unverified'] } })) {
@@ -3187,15 +3189,23 @@ async function _advanceCredit(c, el, st) {
 async function _advanceFinish(c, user, withBonus) {
   const amount = Number(c.advance.amount); const pid = platforms.normalizeId(c.advance.platform) || platforms.DEFAULT_ID; const adapter = platforms.getAdapter(pid) || girox;
   const ref = 'vip-adv-' + c.id;
+  // #1181 REGISTRO COMPARTIDO: no se adelanta una transferencia que ya está en otra app (solo si esta carga seguro no salió antes).
+  const _sh = await _sharedAdvanceClaim(c, user, amount); let _shSent = false;
+  if (!_sh.go) { await _sharedAdvanceStop(c, _sh); return false; }
   let auto = { bonus: 0, claimed: false }, result = null;
   try {
     if (withBonus) {
       auto = await resolveAutoBonus(user, amount, 'auto-adelantada', { platform: pid });
       if (auto.bonus > 0) await Comprobante.updateOne({ id: c.id }, { $set: { 'advance.bonusPlan': { bonus: Number(auto.bonus), pct: auto.pct || 0, label: auto.label || '', source: auto.source || null, rule: auto.rule || null, mult: auto.mult != null ? Number(auto.mult) : null, genNotes: auto.genNotes || null } } }); // #1171: + rollover propio del bono general · #1171b + sus avisos (si el 1er intento falla, el reintento los emite igual)
     } else if (c.advance.bonusPlan && Number(c.advance.bonusPlan.bonus) > 0) auto = Object.assign({ claimed: false }, c.advance.bonusPlan); // #1152: reintento con el mismo bono (y el mismo rollover, #1171)
+    if (_sh.mode !== 'off') await Comprobante.updateOne({ id: c.id }, { $set: { 'advance.shSent': true } }); // #1181: si no se puede anotar, no se manda
+    _shSent = true;
     result = await _depositWithBonus(adapter, user.username, amount, 'Carga automática (hgcash)', ref, auto.bonus, { bonusMultiplier: auto.bonus > 0 ? auto.mult : null }); // #1153: en 1girox figura igual que cualquier carga (el cliente no tiene que notar que fue adelantada) · #1171 rollover propio del general
   } catch (e) { result = { success: false, error: e.message }; }
   if (!result || !result.success) {
+    if (_sh.mode !== 'off' && c.advance.shSent === false && (!_shSent || _sharedNotCharged(result))) { // #1181: ningún intento pudo haber entrado ⇒ se suelta
+      await _sharedRelease(_sh); await Comprobante.updateOne({ id: c.id }, { $set: { 'advance.shSent': false } }).catch(() => {});
+    }
     // #1152: el bono reclamado NO se devuelve en un fallo intermedio (el reintento lo vuelve a mandar con la misma reference); si no, un
     // timeout que 1girox sí procesó dejaba el bono disponible otra vez. Sin plan guardado (no llegó a escribirse) sí se devuelve.
     if (auto.claimed && !(auto.bonus > 0)) { try { await auto.revert(); } catch (_) {} }
@@ -3208,6 +3218,7 @@ async function _advanceFinish(c, user, withBonus) {
     return false;
   }
   const bonusApplied = auto.bonus > 0 && !result.bonusFailed; const txId = uuidv4(); const now = new Date();
+  _sharedAdvanceDone(c, user, amount).catch(() => {}); // #1181
   await Comprobante.updateOne({ id: c.id }, { $set: { autoCharged: true, reviewStatus: 'confirmed', reviewResolution: 'advance', reviewedBy: 'auto-adelantada', reviewedAt: now, reviewTxId: txId,
     'advance.status': 'unverified', 'advance.creditedAt': now, 'advance.txId': txId, 'advance.bonus': bonusApplied ? Number(auto.bonus) : 0 } });
   try { _apiFailCache.clear(); } catch (_) {}
@@ -3276,10 +3287,18 @@ async function _advanceVerify(c, { by, movement, note }) {
     const undo = () => Comprobante.updateOne({ id: c.id, 'advance.movementId': movement.movementId }, { $set: { 'advance.movementId': null } }).catch(() => {});
     const mv = await BankMovement.findOneAndUpdate({ movementId: movement.movementId, matchStatus: 'pending' }, { $set: { matchStatus: 'claiming' } }, { new: true });
     if (!mv) { await undo(); return false; }
+    // #1181 REGISTRO COMPARTIDO: las fichas ya se dieron; acá se decide si ESTA transferencia es de esta app. Cargada en otra ⇒ posible
+    // doble (aviso fuerte, no se toma ni se da al cliente por confiable). Base común caída ⇒ se sigue: no acredita nada nuevo y, si
+    // también figura en otra, lo avisa `_sharedSyncTick`.
+    const _sh = await _sharedClaim(movement, { id: c.userId, username: c.username }, 'adelantada (verificación)', { note: (m, amt, done, who) => `🔗 🚨 PRIORIDAD ALTA — POSIBLE CARGA DOBLE: la transferencia de ${amt} de su carga ADELANTADA ${done ? 'YA SE CARGÓ' : 'figura tomada (sin terminar)'} en ${who}, y acá las fichas ya se acreditaron. ${m === 'block' ? 'La adelantada NO se dio por verificada. ' : ''}Verificá y descontá donde no corresponda.` });
+    if (!_sh.go && _sh.taken) {
+      await BankMovement.updateOne({ movementId: movement.movementId, matchStatus: 'claiming' }, { $set: _sh.done ? { matchStatus: 'duplicate', chargeError: `ya cargada en ${_sh.who}`, sharedTakenBy: _sh.taken.app } : { matchStatus: 'needs_review', chargeError: `tomada (sin terminar) en ${_sh.who}` } });
+      await undo(); _emitHgcashUpdate('compartida'); return false;
+    }
     const chargeKey = String(movement.coelsaCode || movement.externalId || '').trim();
     if (chargeKey) {
       try { await HgcashCharge.create({ chargeKey, userId: c.userId, username: c.username, amount: Number(movement.amount), movementId: movement.movementId, comprobanteId: c.id, platform: (c.advance && c.advance.platform) || platforms.DEFAULT_ID }); }
-      catch (e) { if (e && e.code === 11000) { await BankMovement.updateOne({ movementId: movement.movementId }, { $set: { matchStatus: 'pending' } }); await undo(); return false; } }
+      catch (e) { if (e && e.code === 11000) { await _sharedRelease(_sh); await BankMovement.updateOne({ movementId: movement.movementId }, { $set: { matchStatus: 'pending' } }); await undo(); return false; } }
     }
     await BankMovement.updateOne({ movementId: movement.movementId }, { $set: { matchStatus: 'auto_charged', matchedUserId: c.userId, matchedUsername: c.username, matchedComprobanteId: c.id, chargedAt: (c.advance && c.advance.creditedAt) || new Date(), chargeError: null } });
   }
@@ -3645,6 +3664,7 @@ async function analyzeComprobanteFromMessage({ userId, username, content, messag
         `🧾 Comprobante recibido (${dataDesc}). ⚠️ No se pudieron extraer datos para chequear duplicado — verificá a mano.`);
     }
     if (_dcCfg) _dniCbuAfterComprobante(_dcCfg, base, _dcSp, result.payerDocs || null).catch(() => {}); // #242: avisos + DNI, SIN esperar (no demora el matcheo)
+    _sharedReceiptCheck(base); // #1181: ¿el mismo comprobante está en otra app? (sin esperar; apagado no hace nada; nunca tira)
     if (_dcSpecial) {
       // #242: destino = CBU especial ⇒ no hay nada que matchear en el banco con API. En este repo va YA a Cargas pendientes (el
       // cliente recibe el aviso común de "carga pendiente" y la acredita una persona), en vez de esperar al banco automático.
@@ -3923,27 +3943,34 @@ async function hgcashHandleChargeFailure(movement, comprobante, errMsg, dataDesc
   }
 }
 
+// ¿Qué transferencia matcheada a este cliente consumiría una carga a mano de ese monto? Solo lectura (#1181: el registro compartido la
+// necesita ANTES de llamar a la plataforma; el criterio es el mismo). opts.excludeIds: no tomar ésas · opts.preferId: la ya reclamada.
+async function _hgcashManualCandidate(userId, amount, opts) {
+  const cfg = await getHgcashConfig();
+  if (!cfg.enabled && !(await getFinproConfig()).enabled) return null; // #1160: cualquiera de los dos bancos
+  if (!userId || !(Number(amount) > 0)) return null;
+
+  // Candidatos: movimientos matcheados a ese usuario, todavía no cargados.
+  // Incluye 'needs_review' (frenados por la red de seguridad) para que, si el
+  // agente confirma y carga a mano, ese movimiento quede consumido y no quede
+  // colgado como pendiente en el panel.
+  // 'awaiting_platform' (multi-plataforma): el agente cargó a mano mientras el
+  // cliente todavía no había elegido → también se consume (y se cierra la pregunta).
+  const cands = await BankMovement.find({
+    matchedUserId: userId,
+    matchStatus: { $in: ['pending', 'error', 'needs_review', 'awaiting_platform'] }
+  }).sort({ createdAt: -1 }).limit(10).lean();
+  const ex = (opts && opts.excludeIds) || [];
+  const same = cands.filter(m => _amountsEqual(m.amount, amount) && !ex.includes(m.movementId));
+  return (opts && opts.preferId && same.find(m => m.movementId === opts.preferId)) || same[0] || null;
+}
 // Cuando un operador carga MANUAL a un usuario, si había un movimiento hgcash
 // matcheado a ese usuario por el MISMO monto (que no se pudo auto-cargar), lo
 // marcamos como `manual_charged` y consumimos el comprobante. Así esa transferencia
 // /foto NO vuelve a auto-cargar cuando JUGAYGANA se recupere (evita doble carga).
 async function hgcashConsumeOnManualDeposit(userId, username, amount, opts) {
   try {
-    const cfg = await getHgcashConfig();
-    if (!cfg.enabled && !(await getFinproConfig()).enabled) return false; // #1160: cualquiera de los dos bancos
-    if (!userId || !(Number(amount) > 0)) return false;
-
-    // Candidatos: movimientos matcheados a ese usuario, todavía no cargados.
-    // Incluye 'needs_review' (frenados por la red de seguridad) para que, si el
-    // agente confirma y carga a mano, ese movimiento quede consumido y no quede
-    // colgado como pendiente en el panel.
-    // 'awaiting_platform' (multi-plataforma): el agente cargó a mano mientras el
-    // cliente todavía no había elegido → también se consume (y se cierra la pregunta).
-    const cands = await BankMovement.find({
-      matchedUserId: userId,
-      matchStatus: { $in: ['pending', 'error', 'needs_review', 'awaiting_platform'] }
-    }).sort({ createdAt: -1 }).limit(10).lean();
-    const target = cands.find(m => _amountsEqual(m.amount, amount));
+    const target = await _hgcashManualCandidate(userId, amount, opts);
     if (!target) return false;
 
     // Claim atómico (evita choque con un reintento automático).
@@ -4951,7 +4978,16 @@ async function _hgcashCreditToPlatform({ movement, comprobante, user, platformId
 
   // Modo auto: cargar de verdad en la plataforma.
   let charged = false; // true una vez que la acreditación se confirmó (evita reintentos que dupliquen)
+  let _sh = null, _sent = false; // #1181: reclamo en el registro compartido / ¿ya se llamó a la plataforma?
   try {
+    // #1181 REGISTRO COMPARTIDO: ¿otra app ya cargó (o está cargando) esta misma transferencia? UNA vez, antes del bono (así no hay
+    // nada que devolver) y de la primera llamada a la plataforma (`_depositWithBonus` puede hacer varias con la misma reference).
+    _sh = await _sharedClaim(movement, user, 'automática');
+    if (!_sh.go) {
+      if (chargeLocked) { try { await HgcashCharge.deleteOne({ chargeKey }); } catch (_) {} }
+      await _sharedStopAuto({ sh: _sh, movement, comprobante, user, platformId: pid });
+      return;
+    }
     // Idempotencia en 1girox: la reference sale del identificador del MOVIMIENTO
     // BANCARIO (el coelsa del candado, o el id del movimiento). Es estable entre
     // reintentos y única por transferencia → si un reintento repite la carga, la
@@ -4962,9 +4998,11 @@ async function _hgcashCreditToPlatform({ movement, comprobante, user, platformId
     const _reuse = await _cbuReuseCheck(user, movement); // #509
     await _dupAccountCheck(user, 'cbu', { cbu: movement && movement.fromCBU, cuit: movement && movement.fromCUIT, name: movement && movement.fromName }); // #992 · #1022 (titular): mismo CBU que otra cuenta ⇒ secundaria, esta carga ya sin bono
     const _auto = await resolveAutoBonus(user, Number(amount), 'auto-hgcash', { noWelcome: !!_reuse, platform: pid });
+    _sent = true;
     const result = await _depositWithBonus(adapter, user.username, Number(amount), `Carga automática (${_bkD})`, _ref, _auto.bonus, { bonusMultiplier: _auto.mult }); // #839 · #1171 rollover propio del bono general
     if (!result.success) {
       if (_auto.claimed) await _auto.revert();
+      if (_sharedNotCharged(result)) await _sharedRelease(_sh); // #1181: rechazo claro ⇒ se suelta; sin respuesta clara, el reclamo queda (reintenta con la misma reference)
       if (chargeLocked) { try { await HgcashCharge.deleteOne({ chargeKey }); } catch (_) {} }
       await hgcashHandleChargeFailure(movement, comprobante, result.error || 'fallo deposit', dataDesc, user);
       return;
@@ -5142,6 +5180,7 @@ async function _hgcashCreditToPlatform({ movement, comprobante, user, platformId
       try { await _emitAdminOnlyChatNote(user.id, user.username, `🛑 La transferencia de ${dataDesc} YA SE ACREDITÓ en 1girox, pero falló el registro interno (${String(e.message).slice(0, 120)}). NO la cargues de nuevo: el cierre diario la va a marcar. Revisá si falta registrar la carga o algún bono.`); } catch (_) {}
     } else {
       // La carga no llegó a confirmarse → liberar el candado y dejarlo reintentable.
+      if (!_sent) await _sharedRelease(_sh); // #1181: seguro no salió
       if (chargeLocked) { try { await HgcashCharge.deleteOne({ chargeKey }); } catch (_) {} }
       await hgcashHandleChargeFailure(movement, comprobante, e.message, dataDesc, user);
       logger.error(`[hgcash] auto-carga excepción user=${user.username}: ${e.message}`);
@@ -7069,6 +7108,7 @@ const OWNER_ONLY_MUTATIONS = [
   /^\/api\/admin\/advance-load\/config$/i, // #1152: forzar "banco caído" y los topes de la carga adelantada acreditan plata sin verla
   /^\/api\/admin\/security(\/|$)/i, // #1125: registro de seguridad del staff (las rutas además exigen `_secOnly`)
   /^\/api\/admin\/sibling-sites$/i, // #1172b: a qué otras páginas se les pregunta por un código de campaña (sacar una deja pasar códigos repetidos)
+  /^\/api\/admin\/shared-ledger$/i, // #1181: prender o frenar por el registro compartido decide si una transferencia se carga
   /^\/api\/admin\/dni-cbu\/config$/i // #242 CBU por DNI: el CBU ESPECIAL que ven algunos clientes decide a dónde va la plata ⇒ sólo el dueño (como /api/admin/cbu)
 ];
 const adminMiddleware = (req, res, next) => {
@@ -7946,6 +7986,368 @@ app.post('/api/admin/dni-cbu/backfill', ..._dniCbuAdminMw, async (req, res) => {
   } finally { _dniCbuBackfillBusy = false; }
 });
 // ===== fin #242 CBU POR DNI =====
+
+// ===== #251 REGISTRO COMPARTIDO ===== (réplica del #251 de AUTOREEMBOLSOS; acá es el #1181)
+// Varias apps del dueño comparten banco y cada una solo ve sus propias cargas ⇒ la misma transferencia se podía cargar en dos. Todas
+// anotan en una base común (src/services/sharedLedger.js, copia EXACTA del origen) antes de acreditar.
+// Este repo no tiene featureFlags: como el CBU por DNI, la llave vive en la propia config, `Config['sharedledger']` =
+// { enabled (APAGADA de fábrica), mode: 'warn' (avisa y deja seguir) | 'block' (frena) }, tarjeta 🔗 de 🏛️ Bancos — Configuración.
+// El registro decide SOLO entre apps; adentro de esta siguen mandando 'claiming' y HgcashCharge.
+// REGLA: todo camino NUEVO que acredite una transferencia del banco llama a `_sharedClaim` antes de la plataforma, y suelta
+// (`await _sharedRelease`) únicamente si la carga SEGURO no salió (`_sharedNotCharged`). Lo ya cargado lo anota solo `_sharedSyncTick`.
+const SHARED_KEY = 'sharedledger'; // en minúsculas: el schema de Config pasa las claves a minúsculas
+const SHARED_BACKFILL_KEY = 'sharedledgerpeople';
+const SHARED_BACK_MS = 3 * 24 * 3600 * 1000;
+// Lo cargado se mira 7 días para atrás: la transferencia de una ADELANTADA se anota con la fecha en que se acreditó (hasta 4-6 días antes).
+const SHARED_DONE_MS = 7 * 24 * 3600 * 1000;
+const SHARED_MODE_TTL_MS = 30 * 1000; // por instancia: apagada casi no toca la base; un cambio tarda como mucho 30 s en todas
+// Fallos que no dicen si la plata entró (acá una auto-carga sin respuesta vuelve a 'pending' / 'error' y reintenta con la MISMA reference).
+const SHARED_DOUBT_RE = /timeout|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket|network|\bred\b|no respond|sin respuesta|no contest|saturad|\b5\d\d\b|rate.?limit|ACREDITADA en la plataforma|AMBIGUO|verificar/i;
+// Nombre de esta app en el registro: BANK_SHARED_APP, o el dominio de SITE_URL (el mismo zip corre en varias AWS), o el de
+// PUBLIC_BASE_URL. NO se usa `getPublicBaseUrl()`: tiene un dominio fijo de fábrica y un valor del panel que puede venir de otra página.
+function _sharedApp() {
+  const own = String(process.env.BANK_SHARED_APP || '').trim(); if (own) return own;
+  for (const v of [_siteUrlEnv(), process.env.PUBLIC_BASE_URL]) {
+    try { const h = new URL(String(v || '').trim()).hostname.replace(/^www\./, ''); if (h) return h; } catch (_) {}
+  }
+  return null;
+}
+let _sharedModeCache = { at: 0, mode: 'off' }; // si la base falla al leer, vale el último conocido ("frenar" no baja solo a "aviso")
+async function _sharedMode() { // 'off' | 'warn' | 'block'
+  if (Date.now() - _sharedModeCache.at < SHARED_MODE_TTL_MS) return _sharedModeCache.mode;
+  let mode = _sharedModeCache.mode;
+  try { const c = await _cfgStrict(SHARED_KEY); mode = !(c && c.enabled === true) ? 'off' : (c.mode === 'block' ? 'block' : 'warn'); } catch (_) {}
+  _sharedModeCache = { at: Date.now(), mode };
+  return mode;
+}
+// Clave del titular: MISMA regla que `_bankFromKey` del origen (normalizado, mínimo 8 caracteres). Tiene que dar igual en todas las apps.
+function _sharedHolderKey(name) { const n = _normName(name); return n.length >= 8 ? n : null; }
+function _sharedNameHash(name) { const k = _sharedHolderKey(name); return k ? sharedLedger.hash('name', k) : null; }
+// ¿La plataforma contestó un NO claro? Este repo no tiene `ambiguous`: un timeout, un 5xx, un corte de red o una saturación pueden venir
+// después de un envío que sí entró ⇒ no son un "no". La reference es la misma, así que un 4xx de validación sí es definitivo.
+function _sharedNotCharged(r) {
+  if (!r || r.success) return false;
+  const s = Number(r.httpStatus) || 0;
+  if (!s) return ['invalid_amount', 'not_configured', 'publisher_player_not_found'].includes(String(r.code || ''));
+  return s >= 400 && s < 500 && ![401, 403, 408, 409, 425, 429].includes(s);
+}
+// COELSA de un comprobante de este repo: su campo propio o, si la app del banco lo muestra como N° de operación, ése.
+function _sharedReceiptCoelsa(c) { return sharedLedger.normCoelsa(c && c.coelsaId) || sharedLedger.normCoelsa(c && c.operationNumber); }
+function _sharedPeople(m) {
+  const cbu = _digits(m && m.fromCBU), cuit = _digits(m && m.fromCUIT);
+  return [_sharedNameHash(m && m.fromName), cbu.length === 22 ? sharedLedger.hash('cbu', cbu) : null, cuit.length === 11 ? sharedLedger.hash('cuit', cuit) : null].filter(Boolean);
+}
+// Reclama la transferencia antes de acreditar. Devuelve { go, token, keys, taken, unavailable, mode }. Nunca tira.
+// `opts.note(mode, amt, done, who)`: texto propio de la nota (la verificación de una adelantada no está cargando nada).
+async function _sharedClaim(movement, user, via, opts) {
+  const mode = await _sharedMode();
+  if (mode === 'off') return { go: true, mode };
+  const app = _sharedApp(), keys = sharedLedger.transferKeys(movement);
+  const r = !app ? { unavailable: true, error: 'esta app no tiene configurada su dirección (BANK_SHARED_APP, SITE_URL o PUBLIC_BASE_URL)' }
+    : await sharedLedger.claim(app, keys, { amount: Number(movement.amount), username: user.username, via, movementId: movement.movementId, holder: _sharedNameHash(movement.fromName) });
+  if (r.ok) {
+    _sharedWarnUnlinked(movement, user, app).catch(() => {});
+    return { go: true, mode, token: r.token, keys };
+  }
+  const amt = `$${Number(movement.amount).toLocaleString('es-AR')}`;
+  if (r.taken) {
+    const who = `${r.taken.app}${r.taken.username ? ' (@' + r.taken.username + ')' : ''}`;
+    const done = r.taken.state === 'charged';
+    sharedLedger.event(app, mode === 'block' ? 'frenada' : 'aviso', { other: r.taken.app, otherUser: r.taken.username || null, username: user.username, amount: Number(movement.amount), via }).catch(() => {});
+    await _emitAdminOnlyChatNote(user.id, user.username, opts && opts.note ? opts.note(mode, amt, done, who) : mode === 'block'
+      ? `🔗 ⛔ Esta transferencia de ${amt} ${done ? 'YA SE CARGÓ' : 'la está cargando (o quedó en revisión)'} en ${who}. NO se cargó acá.`
+      : `🔗 ⚠️ MODO AVISO — esta transferencia de ${amt} ${done ? 'ya se cargó' : 'figura tomada'} en ${who}. Se cargó igual porque el registro compartido todavía no frena: verificá si es una carga doble.`);
+    logger.warn(`[shared] ${mode} mov=${movement.movementId} ${amt} user=${user.username} ya en ${r.taken.app} (${r.taken.state})`);
+    return { go: mode !== 'block', mode, taken: r.taken, who, done };
+  }
+  logger.warn(`[shared] registro compartido sin respuesta (${mode}): ${r.error}`);
+  return { go: mode !== 'block', mode, unavailable: true, error: r.error };
+}
+// SIEMPRE con await y ANTES de devolver la transferencia a la bandeja: si no, un reintento inmediato encuentra el reclamo todavía puesto,
+// no anota nada, y el borrado tardío deja esa carga sin registrar. Nunca tira; como mucho demora ~3 s.
+async function _sharedRelease(sh) { if (sh && sh.token) await sharedLedger.release(_sharedApp(), sh.keys, sh.token).catch(() => {}); }
+// En otra app cargaron A MANO, sin transferencia, el mismo monto al mismo titular: se avisa (no frena: pueden ser dos transferencias).
+async function _sharedWarnUnlinked(movement, user, app) {
+  const r = await sharedLedger.findUnlinked(app, [_sharedNameHash(movement.fromName)].filter(Boolean), Number(movement.amount), new Date(Date.now() - sharedLedger.DAY));
+  if (!r.rows || !r.rows.length) return;
+  await _emitAdminOnlyChatNote(user.id, user.username, `🔗 ⚠️ En ${r.rows[0].app} hicieron una carga A MANO sin transferencia por el mismo monto ($${Number(movement.amount).toLocaleString('es-AR')}) a nombre del mismo titular${r.rows[0].username ? ' (@' + r.rows[0].username + ')' : ''}. Puede ser esta misma transferencia: verificá.`);
+  sharedLedger.event(app, 'carga a mano en otra app', { other: r.rows[0].app, otherUser: r.rows[0].username || null, username: user.username, amount: Number(movement.amount) }).catch(() => {});
+}
+// Comprobantes recientes de este cliente por ese monto: de ahí salen el COELSA y el titular de una carga a mano sin transferencia.
+// `reviewId` = se está confirmando ESE comprobante desde Cargas pendientes: vale solo él, sin importar la hora ni el monto leído.
+async function _sharedRecentReceipts(userId, amount, reviewId) {
+  if (reviewId) return Comprobante.find({ id: String(reviewId) }).limit(1).select('amount coelsaId operationNumber originHolder').lean();
+  const rows = await Comprobante.find({ userId: String(userId), isComprobante: true, createdAt: { $gte: new Date(Date.now() - 6 * 3600 * 1000) } })
+    .sort({ createdAt: -1 }).limit(8).select('amount coelsaId operationNumber originHolder').lean();
+  return rows.filter((c) => c.amount == null || _amountsEqual(c.amount, amount));
+}
+// Carga A MANO sin transferencia: ¿esa plata ya se cargó en otra app? Devuelve null, { who, sure } o { unavailable }.
+async function _sharedManualLookup(user, amount, reviewId) {
+  try {
+    const app = _sharedApp(); if (!app) return null;
+    const comps = await _sharedRecentReceipts(user.id, amount, reviewId); if (!comps.length) return null;
+    const keys = comps.map(_sharedReceiptCoelsa).filter(Boolean).map((c) => 'c:' + c);
+    const label = (x) => `${x.app}${x.username ? ' (@' + x.username + ')' : ''}`;
+    const a = await sharedLedger.lookup(app, keys);
+    if (a.rows && a.rows.length) return { who: label(a.rows[0]), sure: true, done: a.rows[0].state === 'charged' };
+    if (a.unavailable) return { unavailable: true };
+    const b = await sharedLedger.sameHolder(app, comps.map((c) => _sharedNameHash(c.originHolder)).filter(Boolean), amount, new Date(Date.now() - sharedLedger.DAY));
+    if (b.rows && b.rows.length) return { who: label(b.rows[0]), sure: false };
+  } catch (e) { logger.warn(`[shared] consulta de carga manual: ${e.message}`); }
+  return null;
+}
+async function _sharedNoteUnlinked(user, amount, reviewId) {
+  try {
+    const app = _sharedApp(); if (!app || (await _sharedMode()) === 'off') return;
+    const comps = await _sharedRecentReceipts(user.id, amount, reviewId);
+    const holders = [...new Set(comps.map((c) => _sharedNameHash(c.originHolder)).filter(Boolean))];
+    if (holders.length) await sharedLedger.addUnlinked(app, { username: user.username, amount: Number(amount), holders });
+  } catch (_) {}
+}
+// ── Auto-carga frenada por el registro: deja la transferencia y el comprobante en un estado que un agente puede resolver.
+//    otra app la CARGÓ ⇒ 'duplicate' + sharedTakenBy · solo la tomó, o la base común no contesta ⇒ 'needs_review'.
+async function _sharedStopAuto({ sh, movement, comprobante, user, platformId }) {
+  // Un intento anterior de ACÁ sin respuesta clara pudo haber entrado ⇒ no se cierra como repetida: la mira una persona.
+  const doubt = SHARED_DOUBT_RE.test(String(movement.chargeError || ''));
+  const st = sh.taken && sh.done && !doubt ? 'duplicate' : 'needs_review';
+  const why = (sh.taken ? `${sh.done ? 'ya cargada' : 'tomada (sin terminar)'} en ${sh.who}` : 'no se pudo consultar el registro compartido entre apps')
+    + (doubt ? ' · un intento anterior de acá quedó sin respuesta: verificar en la plataforma' : '');
+  await BankMovement.updateOne({ movementId: movement.movementId },
+    { $set: Object.assign({ matchStatus: st, matchedUserId: user.id, matchedUsername: user.username, matchedComprobanteId: comprobante.id, chargeError: why }, sh.taken && sh.done ? { sharedTakenBy: sh.taken.app } : {}) });
+  await Comprobante.updateOne({ id: comprobante.id }, { $set: { bankMatchStatus: st, matchedMovementId: movement.movementId } });
+  if (!sh.taken) await _emitAdminOnlyChatNote(user.id, user.username, `🔗 ⚠️ Transferencia de $${Number(movement.amount).toLocaleString('es-AR')}: ${why}. NO se cargó sola. Fijate si el cliente la cargó en otra app y, si no, confirmala desde "Cargas pendientes".`);
+  try { await _resolvePlatformChoiceMessage(movement, platformId); } catch (_) {} // si se le había preguntado la plataforma, se cierra la pregunta
+  _emitHgcashUpdate('compartida');
+}
+// ── Carga A MANO (modal del chat o "Confirmar" de Cargas pendientes), ANTES de la plataforma. Devuelve:
+//    { on, sh, target, excludeIds, stop:{ status, json } }. `stop` ⇒ no cargar y contestar eso.
+// La transferencia es la del comprobante que se confirma (`_movementId`, no se puede forzar) o la que después consumiría
+// `hgcashConsumeOnManualDeposit` (mismo criterio). `sharedForce` = el agente ya vio el aviso y dijo que es OTRA transferencia.
+async function _sharedManualGate(user, amount, body) {
+  const b = body || {}, out = { on: false, sh: null, target: null, excludeIds: [], stop: null };
+  if (b._testDeposit || (await _sharedMode()) === 'off') return out;
+  out.on = true;
+  const force = b.sharedForce === true;
+  const noDb = () => _emitAdminOnlyChatNote(user.id, user.username, '🔗 ⚠️ Carga a mano hecha SIN poder consultar el registro compartido: puede estar cargada en otra app. Verificá.');
+  const chosen = b._movementId ? await BankMovement.findOne({ movementId: String(b._movementId) }).select('-raw').lean() : null;
+  for (let i = 0; i < 10; i++) {
+    const t = chosen || await _hgcashManualCandidate(user.id, amount, { excludeIds: out.excludeIds });
+    if (!t) break;
+    const sh = await _sharedClaim(t, user, 'a mano');
+    if (sh.go || sh.unavailable) { out.sh = sh; out.target = t; if (!sh.go) await noDb(); return out; } // base caída: la carga a mano sigue, avisando
+    const st0 = ['pending', 'error', 'needs_review', 'awaiting_platform'];
+    await BankMovement.updateOne({ movementId: t.movementId, matchStatus: { $in: st0 } },
+      { $set: sh.done ? { matchStatus: 'duplicate', chargeError: `ya cargada en ${sh.who}`, sharedTakenBy: sh.taken.app } : { chargeError: `tomada (sin terminar) en ${sh.who}` } });
+    if (sh.done && t.matchStatus === 'awaiting_platform') { try { await _resolvePlatformChoiceMessage(t, 'manual'); } catch (_) {} }
+    _emitHgcashUpdate('compartida');
+    if (!force || chosen) {
+      out.stop = { status: 409, json: { error: `Esta transferencia ${sh.done ? 'ya se cargó' : 'la está cargando (o quedó en revisión)'} en ${sh.who}. No se cargó.`, code: 'SHARED_TAKEN', canForce: !chosen } };
+      return out;
+    }
+    out.excludeIds.push(t.movementId); // forzada: es otra plata ⇒ esta transferencia no se consume después; se prueba con la siguiente igual
+  }
+  if (!force && (await _sharedMode()) === 'block') {
+    const o = await _sharedManualLookup(user, amount, b._fromReviewId);
+    if (o && o.unavailable) await noDb();
+    else if (o) out.stop = { status: 409, json: { error: o.sure ? `La transferencia del comprobante de este cliente ${o.done ? 'ya se cargó' : 'está tomada (sin terminar)'} en ${o.who}.` : `El mismo titular ya cargó $${Number(amount).toLocaleString('es-AR')} en ${o.who} en las últimas 24 h. Puede ser la misma transferencia.`, code: 'SHARED_TAKEN', canForce: true } };
+  }
+  return out;
+}
+// Después de una carga a mano que entró: si no quedó atada a una transferencia de la bandeja (esa la anota `_sharedSyncTick`), se anota acá.
+async function _sharedManualDone(user, amount, reg, linked, reviewId) {
+  if (linked) return;
+  if (reg.target && reg.sh && reg.sh.go && reg.sh.keys) {
+    await sharedLedger.markCharged(_sharedApp(), reg.sh.keys, { amount: Number(amount), username: user.username, via: 'a mano', holder: _sharedNameHash(reg.target.fromName), chargedAt: new Date() });
+  } else await _sharedNoteUnlinked(user, amount, reviewId);
+}
+// ── CARGA ADELANTADA (banco caído: se acredita el comprobante antes de ver la transferencia). Solo hay COELSA y titular LEÍDOS ⇒ se
+// reclama con la clave `c:` (la misma que va a traer la transferencia) y, para frenar, también se mira titular + monto de 24 h.
+// `advance.shSent` = false mientras la carga SEGURO no salió. Si ya pudo salir (true, o reservada sin registro) NUNCA se frena: se
+// termina con la misma reference (frenarla a medias dejaría fichas entregadas sin registrar).
+async function _sharedAdvanceClaim(c, user, amount) {
+  const mode = await _sharedMode();
+  if (mode === 'off') return { go: true, mode };
+  const app = _sharedApp(), sent = !(c.advance && c.advance.shSent === false), coelsa = _sharedReceiptCoelsa(c);
+  if (mode === 'block' && !sent) {
+    if (!app) return { go: false, mode, unavailable: true, error: 'esta app no tiene nombre en el registro' };
+    const h = await sharedLedger.sameHolder(app, [_sharedNameHash(c.originHolder)].filter(Boolean), amount, new Date(Date.now() - sharedLedger.DAY));
+    if (h.unavailable) return { go: false, mode, unavailable: true, error: h.error };
+    if (h.rows.length) {
+      const t = h.rows[0], who = `${t.app}${t.username ? ' (@' + t.username + ')' : ''}`;
+      await _emitAdminOnlyChatNote(user.id, user.username, `🔗 ⛔ No se ADELANTÓ la carga de $${Number(amount).toLocaleString('es-AR')}: el mismo titular ya cargó ese monto en ${who} en las últimas 24 h y puede ser la misma transferencia. Se acredita cuando el banco la muestre, o desde "Cargas pendientes".`);
+      sharedLedger.event(app, 'adelanto frenado', { other: t.app, otherUser: t.username || null, username: user.username, amount: Number(amount) }).catch(() => {});
+      return { go: false, mode, taken: t, who, done: t.state === 'charged' };
+    }
+  }
+  if (!coelsa) return { go: true, mode };
+  const r = await _sharedClaim({ coelsaCode: coelsa, amount, fromName: c.originHolder, movementId: null }, user, 'adelantada', !sent ? null
+    : { note: (m, amt, done, who) => `🔗 🚨 POSIBLE CARGA DOBLE: la carga ADELANTADA de ${amt} ya se había mandado a la plataforma y esa transferencia ${done ? 'también se cargó' : 'figura tomada'} en ${who}. Verificá y descontá donde no corresponda.` });
+  return sent ? Object.assign({}, r, { go: true }) : r;
+}
+// El registro no dejó adelantar (la carga SEGURO no salió): el comprobante vuelve al camino normal. Sin base común ⇒ se reintenta en la
+// próxima pasada, sin avisar cada vez. Con un bono ya reservado por un intento anterior (`bonusPlan`) no se lo pierde: sin base se deja
+// en 'claiming' (lo retoma `_advanceTick`) y, si la tiene otra app, se le avisa al agente.
+async function _sharedAdvanceStop(c, sh) {
+  const q = { id: c.id, 'advance.status': 'claiming' }, plan = c.advance && c.advance.bonusPlan;
+  if (sh.unavailable) await Comprobante.updateOne(q, { $set: plan ? { 'advance.at': new Date() } : { autoCharged: false, advance: null } });
+  else await Comprobante.updateOne(q, { $set: { autoCharged: false, advance: { status: 'skipped', at: new Date(), why: `registro compartido: ${sh.done ? 'ya cargada' : 'tomada (sin terminar)'} en ${sh.who}`.slice(0, 200) } } });
+  if (!sh.unavailable && plan) await _emitAdminOnlyChatNote(c.userId, c.username, `🔗 ⚠️ El bono que iba con esa carga adelantada ($${Number(plan.bonus).toLocaleString('es-AR')}, ${plan.label || 's/d'}) ya figura usado. Si al final se le carga acá, ponéselo a mano.`);
+  logger.warn(`[shared] adelantada de ${c.username} frenada: ${sh.unavailable ? sh.error : 'en ' + sh.who}`);
+}
+// Adelantada ACREDITADA: queda anotada como cargada (con COELSA) o como carga sin transferencia (solo titular y monto).
+async function _sharedAdvanceDone(c, user, amount) {
+  if ((await _sharedMode()) === 'off') return;
+  const app = _sharedApp(), coelsa = _sharedReceiptCoelsa(c), h = _sharedNameHash(c.originHolder); if (!app) return;
+  if (coelsa) await sharedLedger.markCharged(app, ['c:' + coelsa], { amount: Number(amount), username: user.username, via: 'adelantada', holder: h, chargedAt: new Date() });
+  else if (h) await sharedLedger.addUnlinked(app, { username: user.username, amount: Number(amount), holders: [h] });
+}
+// Una transferencia pendiente se cerró porque la cargó otra app: si acá hay una ADELANTADA del mismo titular y monto esperándola, las
+// fichas ya se entregaron en las dos ⇒ aviso fuerte (esa adelantada ya no se va a verificar sola).
+async function _sharedAdvanceAlert(m, t) {
+  const amt = Number(m.amount) || 0; if (!amt || !m.fromName) return;
+  const rows = await Comprobante.find({ 'advance.status': 'unverified', 'advance.movementId': null, amount: { $gte: amt - 1, $lte: amt + 1 }, createdAt: { $gte: new Date(Date.now() - 4 * sharedLedger.DAY) } }).limit(20).select('id userId username originHolder').lean();
+  for (const c of rows) if (c.originHolder && _nameMatch(c.originHolder, m.fromName)) {
+    await _emitAdminOnlyChatNote(c.userId, c.username, `🔗 🚨 PRIORIDAD ALTA — POSIBLE CARGA DOBLE: entró una transferencia de $${amt.toLocaleString('es-AR')} de ${m.fromName} que parece la de su carga ADELANTADA, pero ya se cargó en ${t.app}${t.username ? ' (@' + t.username + ')' : ''}. Verificá y descontá donde no corresponda.`);
+  }
+}
+// Comprobante recién leído: ¿el mismo (imagen o COELSA) también lo mandaron en otra app? Solo avisa.
+async function _sharedReceiptCheck(comp) {
+  try {
+    if ((await _sharedMode()) === 'off') return;
+    const app = _sharedApp(); if (!app) return;
+    const c = _sharedReceiptCoelsa(comp);
+    const ids = [comp.imageHash ? 'i:' + comp.imageHash : null, c ? 'c:' + c : null].filter(Boolean);
+    if (!ids.length) return;
+    const r = await sharedLedger.receipt(app, ids, { username: comp.username });
+    if (!r.others || !r.others.length) return;
+    const who = r.others.map((o) => `${o.app}${o.username ? ' (@' + o.username + ')' : ''}`).join(', ');
+    await _emitAdminOnlyChatNote(comp.userId, comp.username, `🔗 🚨 Este MISMO comprobante también lo mandaron en ${who}. La transferencia se carga UNA sola vez: verificá antes de cargar a mano.`);
+    sharedLedger.event(app, 'comprobante repetido', { other: r.others[0].app, otherUser: r.others[0].username || null, username: comp.username, amount: comp.amount || null }).catch(() => {});
+  } catch (e) { logger.warn(`[shared] comprobante: ${e.message}`); }
+}
+// Cada minuto: (A) anota TODO lo cargado acá, por el camino que sea; (B) marca lo pendiente que ya cargó otra app; (C) completa las
+// personas conocidas con el historial. Idempotente: puede correr en todas las instancias a la vez.
+let _sharedTickBusy = false;
+async function _sharedSyncTick() {
+  if (_sharedTickBusy) return; _sharedTickBusy = true;
+  try {
+    const mode = await _sharedMode();
+    const app = _sharedApp();
+    if (mode === 'off' || !app || !sharedLedger.configured()) return;
+    const hb = await sharedLedger.heartbeat(app, { mode, ready: !!((await getConfig(SHARED_BACKFILL_KEY, null)) || {}).done }); if (hb.unavailable) return;
+    const since = new Date(Date.now() - SHARED_BACK_MS);
+    const done = await BankMovement.find({ direction: 'Inbound', matchStatus: { $in: ['auto_charged', 'manual_charged'] }, createdAt: { $gte: new Date(Date.now() - 30 * 24 * 3600 * 1000) }, chargedAt: { $gte: new Date(Date.now() - SHARED_DONE_MS) }, sharedSync: null }) // createdAt: por el índice
+      .sort({ chargedAt: 1 }).limit(200).select('-raw').lean();
+    for (const m of done) {
+      const r = await sharedLedger.markCharged(app, sharedLedger.transferKeys(m), { amount: Number(m.amount), username: m.matchedUsername || null, via: m.matchStatus === 'manual_charged' ? 'a mano' : 'automática', movementId: m.movementId, holder: _sharedNameHash(m.fromName), chargedAt: m.chargedAt });
+      if (r.unavailable) return;
+      const p = await sharedLedger.touchPeople(app, _sharedPeople(m)); if (p.unavailable) return;
+      const set = r.conflict ? { sharedSync: 'conflict', sharedTakenBy: r.conflict.app } : { sharedSync: 'ok' };
+      const u = await BankMovement.updateOne({ movementId: m.movementId, sharedSync: null }, { $set: set });
+      if (r.conflict && u && u.modifiedCount) await _sharedAlertDouble(app, m, r.conflict);
+    }
+    const open = await BankMovement.find({ direction: 'Inbound', matchStatus: { $in: ['pending', 'no_match', 'needs_review', 'error'] }, createdAt: { $gte: since }, sharedTakenBy: null })
+      .sort({ createdAt: -1 }).limit(300).select('movementId provider coelsaCode matchStatus chargeError amount fromName').lean();
+    const byKey = new Map(); for (const m of open) for (const k of sharedLedger.transferKeys(m)) byKey.set(k, m);
+    const taken = await sharedLedger.lookup(app, [...byKey.keys()]);
+    for (const t of (taken.rows || [])) {
+      const m = byKey.get(t._id); if (!m || t.state !== 'charged') continue;
+      // Una carga de ACÁ en duda (fallo sin respuesta clara, o un reclamo nuestro que la otra app pisó al cargar) no se cierra sola:
+      // pudo haber entrado en las dos.
+      const close = mode === 'block' && t.takenFrom !== app && !SHARED_DOUBT_RE.test(String(m.chargeError || ''));
+      const u = await BankMovement.updateOne({ movementId: m.movementId, matchStatus: m.matchStatus, sharedTakenBy: null },
+        { $set: Object.assign({ sharedTakenBy: t.app }, close ? { matchStatus: 'duplicate', chargeError: `ya cargada en ${t.app}${t.username ? ' (@' + t.username + ')' : ''}` } : {}) });
+      if (!(u && u.modifiedCount)) continue; // ya la marcó la otra clave de la misma transferencia, u otra instancia
+      if (close) await _sharedAdvanceAlert(m, t).catch(() => {});
+      _emitHgcashUpdate('compartida');
+    }
+    if (taken.unavailable) return;
+    await _sharedBackfillPeople(app);
+  } catch (e) { logger.warn(`[shared] sincronización: ${e.message}`); }
+  finally { _sharedTickBusy = false; }
+}
+async function _sharedAlertDouble(app, m, c) {
+  const amt = `$${Number(m.amount).toLocaleString('es-AR')}`, who = `${c.app}${c.username ? ' (@' + c.username + ')' : ''}`;
+  logger.error(`[shared] POSIBLE CARGA DOBLE mov=${m.movementId} ${amt} acá=${m.matchedUsername} y en ${c.app}`);
+  sharedLedger.event(app, 'CARGA DOBLE', { other: c.app, otherUser: c.username || null, username: m.matchedUsername || null, amount: Number(m.amount) }).catch(() => {});
+  if (m.matchedUserId) await _emitAdminOnlyChatNote(m.matchedUserId, m.matchedUsername || '', `🔗 🚨 POSIBLE CARGA DOBLE: la transferencia de ${amt} de ${m.fromName || 'este titular'} se cargó acá y también figura en ${who}. Verificá y descontá donde no corresponda.`);
+  try { if (bankAlert.isEnabled()) { const e = bankAlert.esc; await bankAlert.send(`🚨 <b>${e(app)}</b> — POSIBLE CARGA DOBLE entre apps\n${e(amt)} · ${e(m.fromName || '')}\nacá: @${e(m.matchedUsername || '?')} · también en ${e(who)}`); } } catch (_) {}
+}
+async function _sharedBackfillPeople(app) {
+  for (let i = 0; i < 10; i++) if (!(await _sharedBackfillStep(app))) return; // hasta 2.000 por minuto, de a tandas chicas
+}
+async function _sharedBackfillStep(app) { // true = queda más
+  const cur = (await getConfig(SHARED_BACKFILL_KEY, null)) || {};
+  if (cur.done) return false;
+  const q = { direction: 'Inbound', matchStatus: { $in: ['auto_charged', 'manual_charged'] } };
+  if (cur.after) q.createdAt = { $gt: new Date(cur.after) };
+  const rows = await BankMovement.find(q).sort({ createdAt: 1 }).limit(200).select('fromName fromCBU fromCUIT createdAt').lean();
+  const r = await sharedLedger.touchPeople(app, rows.flatMap(_sharedPeople)); if (r.unavailable) return false;
+  // Se retoma 1 ms antes del último: con dos del mismo instante en el corte, repetir no molesta y saltear sí.
+  const last = rows.length ? new Date(rows[rows.length - 1].createdAt).getTime() : null;
+  const next = rows.length < 200 ? { done: true, at: new Date() } : { after: new Date(Math.max(last - 1, cur.after ? new Date(cur.after).getTime() + 1 : 0)) };
+  return (await setConfig(SHARED_BACKFILL_KEY, next)) && !next.done;
+}
+setInterval(() => { _sharedSyncTick(); }, 60 * 1000);
+const _sharedIsAdmin = (req) => !!(req.user && req.user.role === 'admin'); // adminMiddleware deja pasar a otros roles del panel ⇒ lista de permitidos
+
+app.get('/api/admin/shared-ledger', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    if (!_sharedIsAdmin(req)) return res.status(403).json({ error: 'Solo el administrador general.' });
+    const cfg = (await _cfgStrict(SHARED_KEY)) || {}, enabled = cfg.enabled === true, mode = cfg.mode === 'block' ? 'block' : 'warn';
+    const app2 = _sharedApp(), st0 = sharedLedger.status(), base = { success: true, enabled, mode, canEdit: _isPanelOwner(req), app: app2, configured: st0.configured };
+    if (!enabled) return res.json(Object.assign(base, { connected: false, error: null, peopleReady: false, apps: [], events: [] })); // apagada: no se toca la base común
+    const bf = (await getConfig(SHARED_BACKFILL_KEY, null)) || {};
+    const [ap, ev] = st0.configured && app2 ? await Promise.all([sharedLedger.apps(), sharedLedger.events(20)]) : [{}, {}];
+    const st = sharedLedger.status();
+    res.json(Object.assign(base, { connected: st.connected && !ap.unavailable, error: ap.error || st.error, peopleReady: !!bf.done,
+      apps: (ap.rows || []).map((a) => ({ app: a._id, mode: a.mode || null, ready: !!a.ready, at: a.at })),
+      events: (ev.rows || []).map((e) => ({ at: e.at, app: e.app, kind: e.kind, other: e.other || null, username: e.username || null, otherUser: e.otherUser || null, amount: e.amount || null })) }));
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+// Prender / apagar y elegir el modo: decide si una transferencia se carga o no ⇒ solo el dueño del panel (`OWNER_ONLY_MUTATIONS` + acá).
+app.post('/api/admin/shared-ledger', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    if (!_sharedIsAdmin(req) || !_isPanelOwner(req)) return res.status(403).json({ error: 'Esto lo cambia sólo el dueño del panel.' });
+    const mode = req.body && req.body.mode, enabled = req.body && req.body.enabled;
+    if ((mode !== 'warn' && mode !== 'block') || typeof enabled !== 'boolean') return res.status(400).json({ error: 'Datos inválidos (enabled, mode: warn | block).' });
+    if (enabled && mode === 'block') {
+      const t = _sharedApp() ? await sharedLedger.heartbeat(_sharedApp(), { mode }) : { unavailable: true, error: 'esta app no tiene nombre (BANK_SHARED_APP, SITE_URL o PUBLIC_BASE_URL)' };
+      if (t.unavailable) return res.status(400).json({ error: `No se puede frenar sin conexión con la base común: ${t.error}` });
+    }
+    // Al prender se vuelve a leer el historial: lo cargado mientras estuvo apagada no quedó en la base común.
+    const was = ((await _cfgStrict(SHARED_KEY)) || {}).enabled === true;
+    if (enabled && !was && !(await setConfig(SHARED_BACKFILL_KEY, {}))) return res.status(500).json({ error: 'No se pudo guardar. Probá de nuevo.' });
+    const saved = await setConfig(SHARED_KEY, { enabled, mode, by: req.user.username, at: new Date() });
+    _sharedModeCache.at = 0; // se relee ya en esta instancia; las demás, en 30 s como mucho
+    if (!saved) return res.status(500).json({ error: 'No se pudo guardar. Probá de nuevo.' });
+    logger.info(`[shared] ${enabled ? 'prendido, modo ' + mode : 'apagado'} por ${req.user.username}`);
+    res.json({ success: true, enabled, mode });
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.post('/api/admin/shared-ledger/remove-app', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    if (!_sharedIsAdmin(req)) return res.status(403).json({ error: 'Solo el administrador general.' });
+    const r = await sharedLedger.removeApp(String((req.body && req.body.app) || ''));
+    if (r.unavailable) return res.status(503).json({ error: r.error });
+    if (!r.removed) return res.status(409).json({ error: 'Esa app sigue conectada (o ya no está). Apagala primero y esperá una hora.' });
+    logger.warn(`[shared] ${req.user.username} sacó la app ${req.body.app} del registro`);
+    res.json({ success: true });
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+// Salida de emergencia: una transferencia que otra app dejó tomada SIN cargar (más de 30 min).
+app.post('/api/admin/shared-ledger/release', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    if (!_sharedIsAdmin(req)) return res.status(403).json({ error: 'Solo el administrador general.' });
+    const m = await BankMovement.findOne({ movementId: String((req.body && req.body.movementId) || '') }).select('movementId provider coelsaCode').lean();
+    if (!m) return res.status(404).json({ error: 'Transferencia no encontrada' });
+    let n = 0; for (const k of sharedLedger.transferKeys(m)) { const r = await sharedLedger.forceRelease(k); if (r.unavailable) return res.status(503).json({ error: r.error }); n += r.released; }
+    if (n) await BankMovement.updateOne({ movementId: m.movementId, chargeError: /^tomada \(sin terminar\)/ }, { $set: { chargeError: null } });
+    logger.warn(`[shared] ${req.user.username} soltó ${n} reclamo(s) de ${m.movementId}`);
+    res.json({ success: true, released: n });
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+// ===== fin #251 REGISTRO COMPARTIDO =====
 
 
 // Endpoint para enviar CBU al chat
@@ -14973,6 +15375,7 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
 // #376: la carga manual vive en una función para que "Confirmar" de Cargas pendientes la reuse tal cual
 // (bonos automáticos, consumo del movimiento hgcash, mensajes al cliente, SLA, auditoría).
 async function _agentDepositHandler(req, res, body) {
+  let _shReg = null, _shSent = false; // #1181 registro compartido / ¿ya se llamó a la plataforma?
   try {
     const { userId, username, amount, bonus = 0, description } = body || {};
     
@@ -15029,6 +15432,9 @@ async function _agentDepositHandler(req, res, body) {
         try { _agentBonus = await _capGift(_agentBonus); } catch (_) {}
       }
     }
+    // #1181 REGISTRO COMPARTIDO: ¿la transferencia de esta carga ya se cargó en otra app? Antes del bono y de la plataforma. Apagado: nada.
+    _shReg = await _sharedManualGate(user, parseFloat(amount), body);
+    if (_shReg.stop) return res.status(_shReg.stop.status).json(_shReg.stop.json);
     let _auto = await resolveAutoBonus(user, parseFloat(amount), req.user.username || 'agente', { payer: (body && body._payer) || null, platform: _platformId }); // #1033 · #1171b plataforma (el general es sólo de 1girox)
     // #1171: el BONO GENERAL no pisa un bono MAYOR que el agente puso a mano (va el mayor). En ese caso va el del agente y no se consume nada
     // del cliente (resolveAutoBonus ya devolvió lo de la cadena; el general no reserva nada). Se conservan sólo los avisos que siguen valiendo.
@@ -15040,6 +15446,7 @@ async function _agentDepositHandler(req, res, body) {
     const bonusRequested = _effectiveBonus > 0;
     const _depTxId = uuidv4();
     // bonusMultiplier OBLIGATORIO cuando va bonus_amount (lo exige la API).
+    _shSent = true;
     const result = await _depositWithBonus(_adapter, user.username, parseFloat(amount), description,
       (body && body._reference) || `vip-dep-${_depTxId}`, // #820: confirm de un comprobante con movimiento ⇒ misma reference que la carga automática
       bonusRequested ? _effectiveBonus : 0, { bonusMultiplier: _auto.bonus > 0 ? _auto.mult : null }); // #839: si el bono no entra pegado a la carga, va aparte · #1171 rollover propio del general
@@ -15108,7 +15515,8 @@ async function _agentDepositHandler(req, res, body) {
       // hgcash: si esta carga MANUAL corresponde a una transferencia hgcash pendiente
       // de ese usuario (mismo monto), marcarla como cargada → no se auto-carga después.
       // Fire-and-forget: no frena la respuesta de la carga.
-      const _hgConsumeP = hgcashConsumeOnManualDeposit(user.id, user.username, parseFloat(amount), { keepRepeats: !!(body && body._fromReviewId) }).catch(() => false); // el Confirmar de la cola ya resuelve sus repetidos (o pidió conservarlos) · #1177: se guarda la promesa (sin esperarla) para la cuenta especial
+      const _hgConsumeP = hgcashConsumeOnManualDeposit(user.id, user.username, parseFloat(amount), { keepRepeats: !!(body && body._fromReviewId), excludeIds: _shReg.excludeIds, preferId: _shReg.target ? _shReg.target.movementId : null }).catch(() => false); // el Confirmar de la cola ya resuelve sus repetidos (o pidió conservarlos) · #1177: se guarda la promesa (sin esperarla) para la cuenta especial
+      if (_shReg.on) _hgConsumeP.then((hit) => _sharedManualDone(user, parseFloat(amount), _shReg, hit === true, body && body._fromReviewId)).catch(() => {}); // #1181
       if (!(body && body._fromReviewId)) _depositReviewConsume(user.id, parseFloat(amount), req.user && req.user.username).catch(() => {}); // #376: cierra la carga pendiente del mismo monto (#820: no si viene del Confirmar de esa misma cola)
 
       // Nota interna: bono automático aplicado (y corrección de lo que puso el agente).
@@ -15509,10 +15917,12 @@ async function _agentDepositHandler(req, res, body) {
         autoBonus: _auto.claimed ? { pct: _auto.pct, amount: _auto.bonus, source: _auto.source, label: _auto.label, rule: _auto.rule, agentBonus: _agentBonus } : null
       });
     } else {
+      if (_shReg && _sharedNotCharged(result)) await _sharedRelease(_shReg.sh); // #1181: rechazo claro ⇒ se suelta antes de contestarle al agente
       logger.error(`[deposit] FAIL admin=${req.user?.username} user=${user.username} amount=$${amount} bonus=$${_effectiveBonus || 0} error=${result.error || 'sin error'}`);
       res.status(400).json({ error: result.error });
     }
   } catch (error) {
+    if (_shReg && !_shSent) await _sharedRelease(_shReg.sh); // #1181: seguro no salió
     console.error('Error realizando depósito:', error);
     res.status(500).json({ error: 'Error del servidor' });
   }
@@ -28289,18 +28699,18 @@ app.post('/api/admin/deposit-reviews/:id/confirm', authMiddleware, depositorMidd
     const proxy = { status(s) { out.status = s; return proxy; }, json(j) { out.json = j; return proxy; } };
     // #820: si el comprobante ya estaba asociado a una transferencia del banco (la automática falló, p. ej. timeout de 1girox), se carga con
     // la MISMA reference que usó la automática: si 1girox ya la había acreditado, responde duplicate y NO se carga dos veces.
-    let _reference = null;
+    let _reference = null, _movementId = null; // #1181: la transferencia de este comprobante, para el registro compartido
     if (c.matchedMovementId && Number(amount) === Number(c.amount)) {
       const mv = await BankMovement.findOne({ movementId: c.matchedMovementId }).select('movementId coelsaCode externalId').lean();
-      if (mv) _reference = `vip-hg-${String(mv.coelsaCode || mv.externalId || '').trim() || mv.movementId}`;
+      if (mv) { _reference = `vip-hg-${String(mv.coelsaCode || mv.externalId || '').trim() || mv.movementId}`; _movementId = mv.movementId; }
     }
     // #1173d: primero la cuenta que el comprobante MUESTRA (CBU completo de una cuenta del cierre); solo si eso no dice nada
     // (alias, recortado ⇒ 'main') vale la cuenta especial de HOY — si el CBU especial se cambió en el medio, la plata entró en la vieja.
     const _drvDestAcct = await _bankAccountForCbu(c.destCbu);
-    await _agentDepositHandler(req, proxy, { userId: c.userId, amount, bonus: Number(req.body && req.body.bonus) || 0, platform: req.body && req.body.platform, description: `Carga automática · confirmada por ${req.user.username || 'agente'}`, _fromReviewId: id, _reference, _payer: { cbu: c.originCbu, cuit: c.originCuit, name: c.originHolder } /* #1033 */, bankAccount: (req.body && req.body.bankAccount) || (_drvDestAcct && _drvDestAcct !== 'main' ? _drvDestAcct : null) || (await _dniCbuReviewAccount(c)) || _drvDestAcct }); // #1001 · #1173c: un comprobante special_cbu va a la cuenta ESPECIAL aunque mostrara el alias o el CBU recortado
+    await _agentDepositHandler(req, proxy, { userId: c.userId, amount, bonus: Number(req.body && req.body.bonus) || 0, platform: req.body && req.body.platform, description: `Carga automática · confirmada por ${req.user.username || 'agente'}`, _fromReviewId: id, _reference, _movementId, sharedForce: !!(req.body && req.body.sharedForce === true), _payer: { cbu: c.originCbu, cuit: c.originCuit, name: c.originHolder } /* #1033 */, bankAccount: (req.body && req.body.bankAccount) || (_drvDestAcct && _drvDestAcct !== 'main' ? _drvDestAcct : null) || (await _dniCbuReviewAccount(c)) || _drvDestAcct }); // #1001 · #1173c: un comprobante special_cbu va a la cuenta ESPECIAL aunque mostrara el alias o el CBU recortado
     if (out.status !== 200 || !out.json || out.json.error) {
       await Comprobante.updateOne({ id }, { $set: { reviewStatus: 'pending', reviewResolution: null, reviewedBy: null, reviewedAt: null } });
-      return res.status(out.status && out.status !== 200 ? out.status : 400).json({ error: (out.json && out.json.error) || 'No se pudo cargar' });
+      return res.status(out.status && out.status !== 200 ? out.status : 400).json({ error: (out.json && out.json.error) || 'No se pudo cargar', ...(out.json && out.json.code === 'SHARED_TAKEN' ? { code: 'SHARED_TAKEN', canForce: out.json.canForce === true } : {}) });
     }
     await Comprobante.updateOne({ id }, { $set: { bankMatchStatus: 'manual_charged', autoCharged: true, reviewTxId: out.json.transactionId || null } });
     const reps = (req.body && req.body.keepRepeats) ? 0 : await _depositReviewCloseRepeats(c, req.user.username || 'agente', 'confirmó'); // #908

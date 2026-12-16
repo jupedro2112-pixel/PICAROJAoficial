@@ -3595,7 +3595,7 @@ async function sendCBU() {
     }
 }
 
-async function handleDeposit(allowRepeat) {
+async function handleDeposit(allowRepeat, sharedForce) {
     const amount = parseFloat(document.getElementById('depositAmount').value);
     const bonus = parseFloat(document.getElementById('depositBonus').value) || 0;
     const description = document.getElementById('depositDesc').value;
@@ -3629,7 +3629,8 @@ async function handleDeposit(allowRepeat) {
                 // Multi-plataforma: a qué plataforma va la carga (select del modal; vacío = default del cliente)
                 platform: (document.getElementById('depositPlatform') && document.getElementById('depositPlatform').value) || undefined,
                 bankAccount: (document.getElementById('depositBankAccount') && document.getElementById('depositBankAccount').value) || 'main', // #1001
-                allowRepeat: allowRepeat === true || undefined // #995
+                allowRepeat: allowRepeat === true || undefined, // #995
+                sharedForce: sharedForce === true || undefined // #1181: el agente ya vio el aviso "ya cargada en otra app" y confirmó
             })
         });
         
@@ -3640,6 +3641,13 @@ async function handleDeposit(allowRepeat) {
             setButtonLoading(confirmBtn, false, 'Confirmar Depósito');
             if (window.confirm('⚠️ ' + data.error + '\n\n¿Cargar OTRA VEZ $' + amount.toLocaleString('es-AR') + '?')) return await handleDeposit(true);
             showToast('Carga repetida cancelada (no se acreditó dos veces).', 'info');
+            return;
+        }
+        // #1181: esa transferencia ya la cargó (o la tomó) otra app. Si es OTRA, va con sharedForce (y allowRepeat: el primer intento ya contó para los 90 s).
+        if (response.status === 409 && data && data.code === 'SHARED_TAKEN' && data.canForce && sharedForce !== true) {
+            setButtonLoading(confirmBtn, false, 'Confirmar Depósito');
+            if (window.confirm('🔗 ' + data.error + '\n\n¿Verificaste que es OTRA transferencia y la querés cargar igual?')) return await handleDeposit(true, true);
+            showToast('No se cargó: figura en otra app.', 'info');
             return;
         }
         if (!response.ok) {
@@ -9942,12 +9950,64 @@ async function saveBankRotation() {
 window.loadBankRotation = loadBankRotation;
 window.saveBankRotation = saveBankRotation;
 
+// ====== #1181 (réplica #251 de AUTOREEMBOLSOS) 🔗 Registro compartido entre apps: tarjeta de 🏛️ Bancos — Configuración (solo admin general; guarda sólo el dueño) ======
+let _sharedCard = { enabled: false, mode: 'warn' };
+async function loadSharedLedger() {
+    const form = document.getElementById('sharedLedgerForm');
+    const hide = () => { if (form) form.style.display = 'none'; };
+    if (!form || !(currentAdmin && currentAdmin.role === 'admin')) { hide(); return; }
+    try {
+        const r = await authFetch('/api/admin/shared-ledger');
+        if (!r.ok) { hide(); return; }
+        const j = await r.json(); form.style.display = ''; _sharedCard = { enabled: j.enabled === true, mode: j.mode };
+        document.getElementById('sharedLedgerEnabled').checked = j.enabled === true;
+        document.getElementById('sharedLedgerMode').value = j.mode;
+        document.getElementById('sharedLedgerSaveBtn').disabled = j.canEdit !== true;
+        const conn = !j.configured ? '🔴 Falta la dirección de la base común (<code>BANK_SHARED_URI</code> en los secrets).'
+            : (!j.app ? '🔴 Esta app no tiene nombre: falta <code>SITE_URL</code> o <code>PUBLIC_BASE_URL</code> (o <code>BANK_SHARED_APP</code>).'
+            : (!j.enabled ? '⚪ Apagado' : (j.connected ? '🟢 Conectado' : '🔴 Sin conexión: ' + escapeHtml(j.error || 'no contesta'))));
+        document.getElementById('sharedLedgerState').innerHTML = conn + (j.app ? ' · esta app es <b>' + escapeHtml(j.app) + '</b>' : '') + (j.enabled && j.connected ? ' · historial ' + (j.peopleReady ? 'listo' : 'cargándose…') : '') + (j.canEdit ? '' : ' · lo cambia sólo el dueño del panel') +
+            ((j.apps || []).length ? '<br>Apps conectadas: ' + j.apps.map((a) => '<b>' + escapeHtml(a.app) + '</b> (' + (a.mode === 'block' ? 'frena' : 'aviso') + ', ' + escapeHtml(fmtFechaHoraAR(a.at)) + ')' + (Date.now() - new Date(a.at).getTime() > 3600000 ? ' 🔴 sin señal <button type="button" class="btn-secondary" data-shared-app="' + escapeHtml(a.app) + '" onclick="sharedRemoveApp(this.dataset.sharedApp)">Sacar</button>' : '')).join(' · ') : '');
+        document.getElementById('sharedLedgerEvents').innerHTML = (j.events || []).length ? '<b>Últimos avisos</b><br>' + j.events.map((e) =>
+            escapeHtml(fmtFechaHoraAR(e.at)) + ' · <b>' + escapeHtml(e.kind) + '</b> · ' + escapeHtml(e.app) + (e.username ? ' @' + escapeHtml(e.username) : '') + ' ↔ ' + escapeHtml(e.other || '?') + (e.otherUser ? ' @' + escapeHtml(e.otherUser) : '') + (e.amount ? ' · $' + Number(e.amount).toLocaleString('es-AR') : '')).join('<br>') : '';
+    } catch (_) { hide(); }
+}
+async function saveSharedLedger() {
+    const mode = document.getElementById('sharedLedgerMode').value, enabled = document.getElementById('sharedLedgerEnabled').checked;
+    if (enabled && mode === 'block' && !(_sharedCard.enabled && _sharedCard.mode === 'block') && !confirm('Desde ahora una transferencia que ya cargó otra app NO se va a poder cargar acá. ¿Confirmás?')) return;
+    const btn = document.getElementById('sharedLedgerSaveBtn'); btn.disabled = true;
+    try {
+        const r = await authFetch('/api/admin/shared-ledger', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled, mode }) });
+        const j = await r.json().catch(() => ({}));
+        showToast(r.ok ? (!enabled ? 'Registro compartido apagado' : (mode === 'block' ? '⛔ Frena las repetidas' : '👀 Modo aviso')) : (j.error || 'No se pudo guardar'), r.ok ? 'success' : 'error');
+        if (r.ok) loadSharedLedger();
+    } catch (_) { showToast('Error de conexión', 'error'); } finally { btn.disabled = false; }
+}
+async function sharedRelease(movementId) {
+    if (!confirm('Otra app tomó esta transferencia y no la terminó de cargar.\n\n¿Verificaste en esa app que NO se cargó? Al soltarla se va a poder cargar acá.')) return;
+    try {
+        const r = await authFetch('/api/admin/shared-ledger/release', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ movementId }) });
+        const j = await r.json().catch(() => ({}));
+        showToast(!r.ok ? (j.error || 'No se pudo') : (j.released ? 'Suelta: ya se puede cargar a mano' : 'No se soltó: ya figura cargada o la tomaron hace menos de 30 minutos'), r.ok && j.released ? 'success' : 'error');
+        if (r.ok && j.released) loadHgcashMovements(window._hgcashPage || 1);
+    } catch (_) { showToast('Error de conexión', 'error'); }
+}
+async function sharedRemoveApp(name) {
+    if (!confirm('¿Sacar a ' + name + ' del registro? Hacelo solo si esa app ya NO se usa.')) return;
+    try {
+        const r = await authFetch('/api/admin/shared-ledger/remove-app', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ app: name }) });
+        const j = await r.json().catch(() => ({})); showToast(r.ok ? 'App sacada del registro' : (j.error || 'No se pudo'), r.ok ? 'success' : 'error'); loadSharedLedger();
+    } catch (_) { showToast('Error de conexión', 'error'); }
+}
+window.loadSharedLedger = loadSharedLedger; window.saveSharedLedger = saveSharedLedger; window.sharedRelease = sharedRelease; window.sharedRemoveApp = sharedRemoveApp;
+
 async function loadBanksConfigSection() {
     loadBanks();            // bancos automáticos (cargas / retiros / cuenta que ve el cliente)
     loadHgcashCredentials(); // cuentas hgcash
     loadFinproCard();       // Finpro (modo + cuentas)
     loadBankRotation();     // rotación automática
     try { loadDniCbuCard(); } catch (_) {} // #1175 (réplica #245): tarjeta 🪪 CBU por DNI (solo admin general)
+    try { loadSharedLedger(); } catch (_) {} // #1181: 🔗 registro compartido entre apps (solo admin general)
     // #1176 (owner): todo lo de BANCO / CBU vive acá, no en COMANDOS
     try { loadCBUConfigOnly(); } catch (_) {} // 💳 datos de pago que ve el cliente
     try { loadHgcashConfig(); } catch (_) {}  // 🏦 banco automático hgcash + reenvío de avisos + movimientos + saldo
@@ -10137,7 +10197,9 @@ async function loadHgcashMovements(page = 1) {
                 '<td style="font-size:11px;">' + escapeHtml(cbuOrigen) + '</td>' +
                 '<td>' + escapeHtml(destino) + '</td>' +
                 '<td style="font-size:11px;">' + escapeHtml(cbuDestino) + '</td>' +
-                '<td>' + hgcashStatusBadge(m.matchStatus) + (m.chargeError ? '<br><span style="color:#dc3545;font-size:10px;">' + escapeHtml(String(m.chargeError).slice(0,60)) + '</span>' : '') + (m.matchStatus === 'needs_review' && /menor al m/i.test(String(m.chargeError || '')) ? '<br><button type="button" onclick="refundBelowMin(\'' + escapeHtml(m.movementId) + '\',' + Number(m.amount || 0) + ')" style="margin-top:4px;padding:3px 8px;background:#b5651d;color:#fff;border:0;border-radius:6px;cursor:pointer;font-size:11px;">↩ Devolver</button>' : '') + '</td>' +
+                '<td>' + hgcashStatusBadge(m.matchStatus) + (m.chargeError ? '<br><span style="color:#dc3545;font-size:10px;">' + escapeHtml(String(m.chargeError).slice(0,60)) + '</span>' : '') + (m.matchStatus === 'needs_review' && /menor al m/i.test(String(m.chargeError || '')) ? '<br><button type="button" onclick="refundBelowMin(\'' + escapeHtml(m.movementId) + '\',' + Number(m.amount || 0) + ')" style="margin-top:4px;padding:3px 8px;background:#b5651d;color:#fff;border:0;border-radius:6px;cursor:pointer;font-size:11px;">↩ Devolver</button>' : '') +
+                (m.sharedTakenBy ? '<br><span style="font-size:10px;color:#b5651d;">🔗 ' + (m.sharedSync === 'conflict' ? 'CARGADA TAMBIÉN en ' : 'ya cargada en ') + escapeHtml(m.sharedTakenBy) + '</span>' : '') + // #1181
+                (currentAdmin && currentAdmin.role === 'admin' && ['pending', 'no_match', 'needs_review', 'error', 'awaiting_platform'].includes(m.matchStatus) && /^tomada \(sin terminar\)/.test(m.chargeError || '') ? '<br><button type="button" onclick="sharedRelease(\'' + escapeHtml(m.movementId) + '\')" title="La tomó otra app y no la cargó" style="margin-top:4px;padding:3px 8px;background:#555;color:#fff;border:0;border-radius:6px;cursor:pointer;font-size:11px;">🔓 Soltar</button>' : '') + '</td>' +
                 '<td>' + escapeHtml(usuario) + '</td>' +
                 '<td style="font-size:11px;">' + escapeHtml(op) + '</td>' +
                 '</tr>';
@@ -19969,7 +20031,13 @@ async function drvConfirmFetch(id, body) {
     let j = await r.json().catch(() => ({}));
     if (r.status === 409 && j && j.code === 'BANK_ALREADY_CHARGED') {
         if (!confirm(j.error + '\n\n¿Este comprobante es de OTRA transferencia distinta (otro N° de operación)?\n\nAceptar = cargar igual · Cancelar = no cargar')) return { r, j };
-        r = await authFetch('/api/admin/deposit-reviews/' + encodeURIComponent(id) + '/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({}, body, { force: true })) });
+        body = Object.assign({}, body, { force: true });
+        r = await authFetch('/api/admin/deposit-reviews/' + encodeURIComponent(id) + '/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        j = await r.json().catch(() => ({}));
+    }
+    // #1181: figura en otra app. Si el server deja (no es la transferencia de ESTE comprobante) y el agente dice que es otra, va con sharedForce.
+    if (r.status === 409 && j && j.code === 'SHARED_TAKEN' && j.canForce && confirm('🔗 ' + j.error + '\n\n¿Verificaste que es OTRA transferencia y la querés cargar igual?')) {
+        r = await authFetch('/api/admin/deposit-reviews/' + encodeURIComponent(id) + '/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({}, body, { sharedForce: true })) });
         j = await r.json().catch(() => ({}));
     }
     return { r, j };

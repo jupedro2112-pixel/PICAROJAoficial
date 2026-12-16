@@ -862,6 +862,12 @@ document.addEventListener('change', function (ev) {
                         <p style="margin:0;font-size:12.5px;line-height:1.5;">Los <b>datos de pago que ve el cliente (CBU)</b>, el <b>🏦 banco automático hgcash</b> (sombra / auto, ventana y reenvío de avisos), los <b>🏦 movimientos del banco</b> y el <b>🏦 banco con fallas</b> (con su historial) ya no están en COMANDOS: se configuran en <a href="#" onclick="switchSection('banksConfig');return false;" style="font-weight:700;">🏛️ Bancos — Configuración</a>, junto a las cuentas hgcash / Finpro, la rotación y el 🪪 CBU por DNI. La 🎰 API de 1girox (plataforma de juego) sigue acá.</p>
                     </div>
 
+                    <!-- #1181 (réplica #251 de AUTOREEMBOLSOS) aviso de lo nuevo; la tarjeta está en 🏛️ Bancos — Configuración -->
+                    <div style="border:2px solid var(--p-line, #e4e4e7);border-radius:12px;padding:12px;margin-bottom:10px;">
+                        <h4 style="margin:0 0 4px;">🔗 Registro compartido entre apps</h4>
+                        <p style="margin:0;font-size:12.5px;line-height:1.5;">Las apps que comparten banco anotan en una base común qué transferencia ya cargaron: si otra la cargó, acá avisa o la frena. <b>Nace apagado</b>: se prende en la tarjeta <b>🔗 Registro compartido</b> de <a href="#" onclick="switchSection('banksConfig');return false;" style="font-weight:700;">🏛️ Bancos — Configuración</a>.</p>
+                    </div>
+
                     <!-- #1173 (réplica #242 de AUTOREEMBOLSOS) CBU por DNI: aviso de lo nuevo; la tarjeta está en 🏛️ Bancos — Configuración (#1175, réplica #245) -->
                     <div style="border:2px solid var(--p-line, #e4e4e7);border-radius:12px;padding:12px;margin-bottom:10px;">
                         <h4 style="margin:0 0 4px;">🪪 CBU por DNI <span id="dniCbuNewState" style="font-weight:700;font-size:12.5px;"></span></h4>
@@ -3686,6 +3692,23 @@ Responder 2xx. Con 5xx / timeout se reintenta; con 4xx no.</pre>
                                 <span id="dniCbuState" style="font-size:11.5px;color:var(--p-muted, #9ab);"></span>
                             </div>
                             <div id="dniCbuInfo" style="margin-top:10px;font-size:12px;color:var(--p-muted, #bbb);line-height:1.5;"></div>
+                        </div>
+                        <!-- #1181 (réplica #251 de AUTOREEMBOLSOS) REGISTRO COMPARTIDO entre apps: solo admin general (guarda sólo el dueño). Oculta hasta que loadSharedLedger() la muestra. APAGADO de fábrica. -->
+                        <div class="cbu-form" id="sharedLedgerForm" style="display:none;margin-bottom:14px;">
+                            <h3 style="margin:0 0 6px;">🔗 Registro compartido entre apps</h3>
+                            <p style="color:var(--p-muted, #aaa);font-size:12px;line-height:1.5;margin:0 0 10px;">
+                                Las apps que comparten banco anotan en una base común qué transferencia ya cargaron, para que la misma <b>no se cargue en dos apps</b>.<br>
+                                <b>👀 Modo aviso</b>: se carga como siempre y, si otra app ya la cargó, avisa en el chat. <b>⛔ Frenar</b>: no la deja cargar por segunda vez.<br>
+                                Solo cubre las apps conectadas, y no ve las fichas cargadas directo en el panel de la plataforma.
+                            </p>
+                            <div id="sharedLedgerState" style="font-size:12.5px;line-height:1.6;margin-bottom:10px;"></div>
+                            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                                <label style="margin:0;display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:700;"><input type="checkbox" id="sharedLedgerEnabled" style="width:auto;"> Prendido</label>
+                                <select id="sharedLedgerMode" style="width:auto;"><option value="warn">👀 Modo aviso (no frena)</option><option value="block">⛔ Frenar las repetidas</option></select>
+                                <button type="button" class="btn-primary" id="sharedLedgerSaveBtn" onclick="saveSharedLedger()">💾 Guardar</button>
+                                <button type="button" class="btn-secondary" onclick="loadSharedLedger()">🔄 Probar conexión</button>
+                            </div>
+                            <div id="sharedLedgerEvents" style="font-size:12px;line-height:1.6;margin-top:12px;"></div>
                         </div>
                         <!-- ============================================================
                              #202 BANCOS AUTOMÁTICOS: las tres decisiones generales (por dónde ENTRAN las cargas,

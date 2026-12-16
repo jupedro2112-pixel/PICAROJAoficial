@@ -43,6 +43,7 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
 
 ## Estructura
 
+- `src/services/sharedLedger.js` + bloque `#251 REGISTRO COMPARTIDO` de `server.js` — 🔗 registro compartido de transferencias entre apps (#1181, APAGADO de fábrica).
 - `src/services/dniCbu.js` + bloque `#242 CBU POR DNI` de `server.js` — 🪪 CBU por DNI (#1173, réplica #242 de AUTOREEMBOLSOS; llave
   `Config['dniCbu'].enabled`, APAGADA de fábrica; hasta 3 cuentas especiales con tope desde #1177). Detalle en `docs/ARCHITECTURE.md` → "🪪 CBU por DNI".
 - `server.js` (~15.7k líneas) — entry point. ~180 rutas, authMiddleware inline (~L2477),
@@ -287,6 +288,12 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
   **#1177b: la cuenta elegida en "¿En qué cuenta entró la plata?" manda** (pasarla en `opts.bankAccount`): secundaria con CBU especial ⇒ esa
   (segura: no se le saca la marca por el consumo hgcash), secundaria no especial ⇒ no cuenta; principal ⇒ comprobante / última mostrada. Una
   carga de prueba no se marca (`_testDeposit`). Test: `node scripts/test-dni-cbu.js`.
+- **Registro compartido entre apps (#1181, réplica #251 de AUTOREEMBOLSOS; APAGADO de fábrica, `Config['sharedledger']`):** todo camino NUEVO que acredite una
+  transferencia del banco llama a `_sharedClaim` (a mano: `_sharedManualGate`) UNA vez antes de la plataforma, y suelta con `await _sharedRelease` SOLO si la
+  carga seguro no salió (`_sharedNotCharged`; un timeout, 5xx o excepción NO suelta). `src/services/sharedLedger.js` y la normalización del titular son
+  IGUALES en todas las apps: no tocarlas en una sola. `BANK_SHARED_URI` nunca en un log, el panel ni el repo. Cada AWS necesita su nombre (`SITE_URL` o
+  `BANK_SHARED_APP`). Una adelantada con `advance.shSent` distinto de `false` pudo salir: no frenarla. No renombrar `// ===== #251 REGISTRO COMPARTIDO =====` / su
+  `fin`. Detalle en `docs/ARCHITECTURE.md` → "🔗 Registro compartido". Test: `node scripts/test-shared-ledger.js`.
 - **Listas por URL del `adminMiddleware` (#1173c / #1173d):** `OWNER_ONLY_MUTATIONS` / `STAFF_DENY_MUTATIONS` se comparan contra
   `_authzPath(req)` (= `baseUrl + path`, lo que Express usó para RUTEAR), nunca contra el texto de `req.originalUrl`: con `#x`, una URL
   absoluta o una barra invertida el texto no coincidía y Express atendía la ruta igual (un admin que no era el dueño cambiaba el CBU de todos).
@@ -691,7 +698,7 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
 
 ## Reglas permanentes del owner (valen en TODOS sus repos)
 
-- **Todo lo de BANCO / CBU se activa desde 🏛️ Bancos — Configuración (owner, 2026-12-15):** "quiero que todo lo que sea BANCO, CBU, etc. se active desde BANCOS CONFIGURACION así está todo separado correctamente". Una tarjeta o llave nueva de banco / CBU va en esa sección, nunca en COMANDOS. Hoy (#1175/#1176): CBU que ve el cliente, CBU por DNI, banco automático hgcash + reenvío de avisos, movimientos del banco y banco con fallas (la API de 1girox es la plataforma de juego: sigue en COMANDOS).
+- **Todo lo de BANCO / CBU se activa desde 🏛️ Bancos — Configuración (owner, 2026-12-15):** "quiero que todo lo que sea BANCO, CBU, etc. se active desde BANCOS CONFIGURACION así está todo separado correctamente". Una tarjeta o llave nueva de banco / CBU va en esa sección, nunca en COMANDOS. Hoy (#1175/#1176/#1181): CBU que ve el cliente, CBU por DNI, registro compartido entre apps, banco automático hgcash + reenvío de avisos, movimientos del banco y banco con fallas (la API de 1girox es la plataforma de juego: sigue en COMANDOS).
 - **CBU por DNI (owner, 2026-12-06):** el DNI del cliente se guarda SIEMPRE como DNI (nunca CUIT/CUIL) y solo del documento de QUIEN
   ENVÍA (nunca del titular / banco que recibe); ante la duda no se guarda nada. El comprobante es fuente válida y activa el CBU especial
   por sí solo ("no va a pasar nunca q fingan un dni falso"). Sin DNI conocido ⇒ el CBU de todos. No cambiarlo sin que el owner lo pida. Y nunca

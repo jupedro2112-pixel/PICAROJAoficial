@@ -2579,3 +2579,31 @@ marcar su Transaction con `_dniCbuDepositAcct` (si no, esa plata no cuenta para 
 `metadata.movementId`. La clave de cuenta es la fila del panel: no reordenar las filas en el código.
 
 **Test:** `node scripts/test-dni-cbu.js`.
+
+## 🔗 Registro compartido de transferencias entre apps (#1181, 2026-12-16 — réplica #251 de AUTOREEMBOLSOSjygactivo; APAGADO de fábrica)
+
+**Base común** (`src/services/sharedLedger.js`, copia exacta del origen; conexión aparte con `BANK_SHARED_URI`, leída al usarla): `transfers` (`_id` =
+clave, único = candado), `receipts`, `unlinked` (cargas a mano sin transferencia, 3 días), `people`, `events`, `apps`. Claves: `c:<COELSA>` y
+`m:<banco>:<movementId>`; se reclaman todas o ninguna. Titular / CBU / CUIT solo como sha256, con la MISMA normalización en todas las apps
+(`_sharedHolderKey` = `_bankFromKey` del origen). Ninguna función tira: `{unavailable:true}` y decide el que llama.
+
+**Llave:** `Config['sharedledger']` `{enabled, mode:'warn'|'block'}` (en minúsculas), lectura estricta con memoria de 30 s; si la base propia falla vale el
+último modo. **Nombre de la app:** `BANK_SHARED_APP` > `SITE_URL` > `PUBLIC_BASE_URL` (nunca `getPublicBaseUrl()`, que tiene un dominio fijo).
+
+| Camino | Enganche | Otra app la cargó (`block`) | Base común caída (`block`) |
+|---|---|---|---|
+| Auto-carga `_hgcashCreditToPlatform` | `_sharedClaim` → `_sharedStopAuto` | `duplicate` + `sharedTakenBy` (solo tomada ⇒ `needs_review`) | `needs_review` + nota |
+| A mano `_agentDepositHandler` | `_sharedManualGate` (candidata = `_hgcashManualCandidate`, la que consumiría después) | 409 `SHARED_TAKEN` (`canForce`) | carga con nota |
+| Confirmar (Cargas pendientes) | idem, con `_movementId` del comprobante | 409 sin forzar; sin transferencia propia, forzable | carga con nota |
+| Adelantada `_advanceFinish` | `_sharedAdvanceClaim` (COELSA leído + titular y monto 24 h) | no se adelanta (`advance.skipped`) | no se adelanta; reintenta al minuto |
+| Verificación `_advanceVerify` | `_sharedClaim` | no verifica, movimiento `duplicate`, alerta alta | verifica igual |
+
+- **Soltar** (`await _sharedRelease`) solo si `_sharedNotCharged(result)` o si no se llegó a llamar a la plataforma. `advance.shSent` guarda eso entre
+  intentos de una adelantada (`true` o ausente = pudo salir ⇒ no se frena ni se suelta).
+- **`_sharedSyncTick`** (cada minuto, idempotente): anota todo lo cargado de 7 días (`sharedSync`), cierra lo pendiente que cargó otra app (no lo que está
+  en duda acá: `SHARED_DOUBT_RE` o `takenFrom` = nosotros), avisa dobles una vez y sube el historial de titulares.
+- **Forzar a mano** (`sharedForce`): la transferencia de la otra app se excluye del consumo posterior (`excludeIds`); el panel manda además `allowRepeat`.
+- **Trampas:** un camino nuevo que acredite una transferencia tiene que reclamar antes (el test cuenta las llamadas a `_depositWithBonus`); cada AWS necesita su
+  nombre propio; `duplicate` por esta vía cuenta en el cierre como "duplicadas / ignoradas".
+
+**Test:** `node scripts/test-shared-ledger.js`.
