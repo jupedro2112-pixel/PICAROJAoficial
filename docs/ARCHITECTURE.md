@@ -2596,12 +2596,17 @@ clave, único = candado), `receipts`, `unlinked` (cargas a mano sin transferenci
 | A mano `_agentDepositHandler` | `_sharedManualGate` (candidata = `_hgcashManualCandidate`, la que consumiría después) | 409 `SHARED_TAKEN` (`canForce`) | carga con nota |
 | Confirmar (Cargas pendientes) | idem, con `_movementId` del comprobante | 409 sin forzar; sin transferencia propia, forzable | carga con nota |
 | Adelantada `_advanceFinish` | `_sharedAdvanceClaim` (COELSA leído + titular y monto 24 h) | no se adelanta (`advance.skipped`) | no se adelanta; reintenta al minuto |
-| Verificación `_advanceVerify` | `_sharedClaim` | no verifica, movimiento `duplicate`, alerta alta | verifica igual |
+| Verificación `_advanceVerify` | `_sharedClaim` | no verifica, movimiento `duplicate`, alerta alta, `advance.sharedTaken` | verifica igual |
+| Devolución de menor al mínimo `_refundBelowMinMovement` | `_sharedRefundClaim` → `_sharedRefundStop` | no se devuelve, `needs_review` (también en `warn`) | `needs_review` + nota |
 
 - **Soltar** (`await _sharedRelease`) solo si `_sharedNotCharged(result)` o si no se llegó a llamar a la plataforma. `advance.shSent` guarda eso entre
   intentos de una adelantada (`true` o ausente = pudo salir ⇒ no se frena ni se suelta).
-- **`_sharedSyncTick`** (cada minuto, idempotente): anota todo lo cargado de 7 días (`sharedSync`), cierra lo pendiente que cargó otra app (no lo que está
-  en duda acá: `SHARED_DOUBT_RE` o `takenFrom` = nosotros), avisa dobles una vez y sube el historial de titulares.
+- **`_sharedSyncTick`** (cada minuto, idempotente): anota todo lo cargado de 7 días (`sharedSync`), de lo más nuevo a lo más viejo, más lo `refunded` / `redirected`; cierra lo pendiente que cargó otra app (no lo que está
+  en duda acá: `BankMovement.sharedDoubt`, `SHARED_DOUBT_RE` o `takenFrom` = nosotros), avisa dobles una vez y sube el historial de titulares.
+- **En duda (#1181b):** `_sharedDoubtMark` pone `sharedDoubt` ANTES de la plataforma / el banco y `_sharedDoubtClear` lo saca solo con un rechazo claro del
+  primer intento. **En el momento:** `_sharedMarkNow` anota la carga apenas se confirma (sin await); si pisó a otra app, alerta ahí y marca `sharedSync`.
+- **Adelantada cuya transferencia tiene otra app:** `advance.sharedTaken.state` = `charged` | `claimed` | `released`. Fuera del rechazo de las 96 h (más
+  `_sharedAdvanceHeld`, por si faltó la marca). 🔓 Soltar ⇒ movimiento a `pending` y `released`: `_advanceReconcile` la toma aunque tenga más de 4 días.
 - **Forzar a mano** (`sharedForce`): la transferencia de la otra app se excluye del consumo posterior (`excludeIds`); el panel manda además `allowRepeat`.
 - **Trampas:** un camino nuevo que acredite una transferencia tiene que reclamar antes (el test cuenta las llamadas a `_depositWithBonus`); cada AWS necesita su
   nombre propio; `duplicate` por esta vía cuenta en el cierre como "duplicadas / ignoradas".

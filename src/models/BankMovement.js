@@ -89,6 +89,7 @@ const bankMovementSchema = new mongoose.Schema({
   cajaExpenseId: { type: String, default: null }, // #1038: Expense (fondeo/gasto anotado) al que se cruzó este movimiento
   chargeError: { type: String, default: null },
   sharedSync: { type: String },    // #1181 registro compartido: 'ok' | 'conflict' (sin default: lo pone la sincronización)
+  sharedDoubt: { type: Boolean },  // #1181b: un intento de acá (carga o devolución) no tuvo respuesta clara ⇒ nunca se cierra como repetida
   sharedTakenBy: { type: String }, // #1181: app que ya cargó esta transferencia
   // #693: devolución al CBU de origen (transferencia menor a la carga mínima) por hgcash
   refundedAt: { type: Date, default: null },

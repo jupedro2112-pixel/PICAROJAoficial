@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-16** (#1181)
+> **Última actualización: 2026-12-16** (#1181b)
 
 ## Sesión 2026-11-09
 
@@ -16230,6 +16230,28 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
   admin la puede soltar con 🔓).
 - **Para activarlo:** cargar `BANK_SHARED_URI` en cada AWS y verificar el NOMBRE que muestra la tarjeta: tiene que ser distinto en cada página
   (`BANK_SHARED_APP` > `SITE_URL` > `PUBLIC_BASE_URL`). Dos AWS con el mismo nombre no se frenan entre sí. Empezar en modo aviso.
-- **No cubierto:** la devolución de transferencias menores al mínimo (`_refundBelowMinMovement`) no consulta el registro.
+- **No cubierto:** ver #1181b (la devolución de menores al mínimo ya consulta el registro).
 - **Archivos:** `server.js` (bloque `#251 REGISTRO COMPARTIDO` + enganches #1181), `src/services/sharedLedger.js`, `src/models/BankMovement.js` (`sharedSync`,
   `sharedTakenBy`, índice `direction+matchStatus+createdAt`), panel. Test: `node scripts/test-shared-ledger.js` (75 casos).
+
+### 1181b. 🔗 Registro compartido: correcciones de la auditoría independiente — panel v339 — sigue APAGADO de fábrica
+- **Devolución de menores al mínimo (automática y botón):** con el registro prendido se reclama justo antes del primer pedido al banco. Ya cargada (o
+  devuelta) en otra app ⇒ no se devuelve, en los DOS modos, y queda en revisión con aviso; solo tomada o base común caída ⇒ frenar: a revisión · aviso:
+  sigue. Aceptada o "duplicate" ⇒ anotada como cargada, `via: 'devolución'`. Se suelta solo si el banco no llegó a ser llamado o contestó un no claro.
+- **Carga en duda:** el campo `BankMovement.sharedDoubt` se pone ANTES de llamar a la plataforma / al banco y se saca solo con un rechazo claro de ese
+  intento. Mientras esté, la transferencia nunca se cierra como "duplicada" (ciclo, reintento ni a mano) y un rechazo posterior no suelta el reclamo.
+  La regex quedó de respaldo, con los textos reales de `giroxService`.
+- **A mano:** un error de lectura al buscar la transferencia ya no corta la carga (frenar: además deja la nota de "sin poder consultar").
+- **Adelantadas:** antes de adelantar también se miran las cargas sin transferencia de otras apps (titular + monto, 24 h), y una adelantada se anota ahí
+  SIEMPRE (el COELSA leído puede estar mal). Si su transferencia figura en otra app queda `advance.sharedTaken` `{app, username, state, at, movementId}`:
+  se ve en 🔌 Cargas sin verificar y en el motivo del retiro frenado, y NO se rechaza sola a los 4 días (antes de rechazar hay además una última mirada,
+  `_sharedAdvanceHeld`). 🔓 Soltar devuelve la transferencia a `pending` si una adelantada la espera, y se verifica en la pasada siguiente.
+- **Anotar en el momento:** `_sharedMarkNow` apenas la plataforma confirma (sin await, nunca tira). El ciclo anota primero lo más nuevo, y también lo
+  devuelto y lo derivado. A mano antes del aviso del banco: se anota `c:<COELSA>` del comprobante confirmado, o en el modal solo si hay uno posible.
+- También: alerta de carga doble para adelantadas ya marcadas a mano, y la pasada de adelantos corta en el primero si la base común no contesta.
+- **No cubierto:** (1) adelantada con COELSA mal leído o ausente y la otra app carga SOLA la transferencia real: avisa, no frena (pueden ser dos
+  transferencias). (2) Proceso cortado en medio de una carga o devolución: el movimiento queda en `claiming` / `refunding` como siempre y el reclamo, tomado.
+  (3) Menor al mínimo cargada a mano ACÁ antes del aviso del banco: el registro es entre apps, no frena la devolución propia (igual que antes).
+  (4) Una adelantada frenada por el registro sigue contando en el tope general y frenando los retiros del cliente hasta que alguien la decide.
+  (5) Derivada a una plataforma externa que sea OTRA app del registro: allá figura "ya cargada acá" y hay que cargarla a mano, forzando.
+- Test: `node scripts/test-shared-ledger.js` (135 casos).

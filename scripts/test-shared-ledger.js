@@ -65,10 +65,10 @@ const CODE = [
   cut('// ===== #251 REGISTRO COMPARTIDO =====', '// ===== fin #251'),
   fnSrc('async function _advanceCredit('), fnSrc('async function _advanceFinish('), fnSrc('async function _advanceVerify('),
   fnSrc('async function hgcashHandleChargeFailure('), fnSrc('async function _hgcashManualCandidate('), fnSrc('async function hgcashConsumeOnManualDeposit('),
-  fnSrc('async function _depositWithBonus('), fnSrc('async function _hgcashCreditToPlatform('), fnSrc('async function _agentDepositHandler(')
+  fnSrc('async function _depositWithBonus('), fnSrc('async function _hgcashCreditToPlatform('), fnSrc('async function _agentDepositHandler('), fnSrc('async function _refundBelowMinMovement('), fnSrc('async function _advanceReject('), fnSrc('async function _advanceReconcile('), fnSrc('async function _advanceTick('), fnSrc('async function hgcashAutoCarga(')
 ].join('\n');
-const ROUTES = cut("app.post('/api/admin/deposit', ", '\n});\n', true) + cut("app.post('/api/admin/deposit-reviews/:id/confirm'", '\n});\n', true);
-const COELSA = 'XJ8G7V957G41YMXDNEMPYR';
+const ROUTES = cut("app.post('/api/admin/deposit', ", '\n});\n', true) + cut("app.post('/api/admin/deposit-reviews/:id/confirm'", '\n});\n', true) + cut("app.get('/api/admin/api-failures', ", '\n});\n', true);
+const COELSA = 'XJ8G7V957G41YMXDNEMPYR', COELSA2 = 'XJ8G7V957G41YMXDNEMPYQ';
 const mk = (id, o) => Object.assign({ movementId: id, provider: 'hgcash', direction: 'Inbound', matchStatus: 'claiming', status: 'done', amount: 5000, fromName: 'JUAN PEREZ', coelsaCode: COELSA, createdAt: new Date(Date.now() - 2 * 60000) }, o);
 const rc = (o) => Object.assign({ id: 'c1', userId: 'u1', username: 'juan1', amount: 5000, originHolder: 'Juan Perez', coelsaId: null, operationNumber: null, isComprobante: true, reviewStatus: 'pending', bankMatchStatus: 'none', matchedMovementId: null, advance: null, createdAt: new Date() }, o);
 const YES = { success: true, data: { transfer_id: 'T1' } };
@@ -93,7 +93,7 @@ function mkApp(name) {
     uuidv4: () => 'id' + crypto.randomBytes(5).toString('hex'), setInterval() {}, setTimeout() {}, _isPanelOwner: (r) => r.user.username === 'dueno', authMiddleware: 0, adminMiddleware: 0, depositorMiddleware: 0, _bankAccountForCbu: async () => null, _apiFailCache: new Map(),
     app: { get: (p, ...h) => { W.routes['GET ' + p] = h[h.length - 1]; }, post: (p, ...h) => { W.routes['POST ' + p] = h[h.length - 1]; } } };
   const scope = new Proxy(env, { has: (o, k) => k !== 'arguments' && typeof k === 'string', get: (o, k) => (k === Symbol.unscopables ? undefined : (k in o ? o[k] : (o[k] = stub()))) });
-  W.F = new Function('S', 'with (S) { ' + CODE + '\n' + ROUTES + '\nreturn { _sharedApp, _sharedMode, _sharedClaim, _sharedSyncTick, _sharedReceiptCheck, _sharedNameHash, _sharedPeople, _sharedNotCharged, _advanceCredit, _advanceFinish, _advanceVerify, _hgcashCreditToPlatform, _expireMode: () => { _sharedModeCache.at = 0; } }; }')(scope); W.scope = env;
+  W.F = new Function('S', 'with (S) { ' + CODE + '\n' + ROUTES + '\nreturn { _sharedApp, _sharedMode, _sharedClaim, _sharedSyncTick, _sharedReceiptCheck, _sharedNameHash, _sharedPeople, _sharedNotCharged, _advanceCredit, _advanceFinish, _advanceVerify, _advanceReconcile, _advanceTick, _refundBelowMinMovement, hgcashAutoCarga, _sharedCashOutRejected, _hgcashCreditToPlatform, _expireMode: () => { _sharedModeCache.at = 0; } }; }')(scope); W.scope = env;
   W.call = async (route, body, o) => { const out = { code: 200 }; const res = { status(c) { out.code = c; return res; }, json(j) { out.j = j; return res; } }; await W.routes[route]({ body: body || {}, query: {}, params: (o && o.params) || {}, user: { role: (o && o.role) || 'admin', username: (o && o.as) || 'dueno', userId: 'a' } }, res); await tick(); return out; };
   // la auto-carga entra con el movimiento ya reservado ('claiming'), como la llama hgcashAutoCarga
   W.load = async (id, o, c) => { let m = W.m(id); if (!m) { m = mk(id, o); W.mov.rows.push(m); } let cc = W.comp.rows.find((x) => x.id === (c || 'c1')); if (!cc) { cc = rc({ id: c || 'c1' }); W.comp.rows.push(cc); } m.matchStatus = 'claiming'; m.matchedUserId = 'u1'; await W.F._hgcashCreditToPlatform({ movement: { ...m }, comprobante: { ...cc }, user: { ...W.user.rows[0] }, platformId: 'girox' }); await tick(); return W.m(id); };
@@ -207,7 +207,7 @@ const rowsT = () => (shared.cs.transfers ? shared.cs.transfers.rows : []);
   await charged(); r = await b.adv(); t('sin COELSA: mismo titular y monto en otra app (24 h) ⇒ no se adelanta', r === false && b.refs.length === 0 && b.has(/No se ADELANTÓ/) === 1);
   await charged(); b.cfg.sharedledger.mode = 'warn'; r = await b.adv({ coelsaId: COELSA }); t('MODO AVISO ⇒ adelanta igual y avisa', r === true && b.paid.length === 1 && b.has(/MODO AVISO/) === 1);
   [a, b] = pair(); await a.adv(); await b.load('m1'); t('adelantada sin COELSA ⇒ la otra app recibe el aviso de carga sin transferencia', a.paid.length === 1 && b.has(/carga A MANO sin transferencia/) === 1);
-  [a, b] = pair(); sharedDown = true; r = await a.adv({ coelsaId: COELSA }); t('FRENAR + base caída ⇒ no se adelanta y queda para la próxima pasada, sin nota', r === false && a.refs.length === 0 && a.c('adv1').advance === null && a.c('adv1').autoCharged === false && a.notes.length === 0);
+  [a, b] = pair(); sharedDown = true; r = await a.adv({ coelsaId: COELSA }); t('FRENAR + base caída ⇒ no se adelanta y queda para la próxima pasada, sin nota', r === null && a.refs.length === 0 && a.c('adv1').advance === null && a.c('adv1').autoCharged === false && a.notes.length === 0);
   [a, b] = pair(); a.plat = async () => LOST; await a.adv({ coelsaId: COELSA }); t('adelantada sin respuesta ⇒ queda tomada y marcada "pudo salir"', rowsT().length === 1 && a.c('adv1').advance.shSent === true && a.c('adv1').advance.status === 'claiming');
   sharedDown = true; a.plat = async () => YES; r = await a.F._advanceFinish(structuredClone(a.c('adv1')), a.user.rows[0], false); t('…el reintento NUNCA se frena (misma reference), ni con la base caída', r === true && a.refs.length === 2 && a.refs[0] === a.refs[1] && a.paid.length === 1);
   [a, b] = pair(); a.plat = async () => LOST; await a.adv({ coelsaId: COELSA }); a.plat = async () => NO; await a.F._advanceFinish(structuredClone(a.c('adv1')), a.user.rows[0], false); t('sin respuesta y después rechazo ⇒ el primer intento pudo entrar: sigue tomada y "pudo salir"', rowsT().length === 1 && a.c('adv1').advance.shSent === true);
@@ -220,6 +220,97 @@ const rowsT = () => (shared.cs.transfers ? shared.cs.transfers.rows : []);
   [a, b] = pair(); await b.adv(); await a.load('m1'); await a.F._sharedSyncTick(); b.mov.rows.push(mk('m1', { matchStatus: 'pending' })); await b.F._sharedSyncTick();
   t('…igual si la cierra primero la sincronización', b.m('m1').matchStatus === 'duplicate' && b.has(/PRIORIDAD ALTA — POSIBLE CARGA DOBLE/) === 1, b.notes);
   [a, b] = pair(); await b.adv(); b.mov.rows.push(mk('m1', { matchStatus: 'pending' })); sharedDown = true; r = await b.F._advanceVerify(structuredClone(b.c('adv1')), { by: 'banco', movement: { ...b.m('m1') } }); t('verificación con la base común caída ⇒ verifica igual (no acredita nada nuevo)', r === true && b.m('m1').matchStatus === 'auto_charged');
+
+  // ══ #1181b: correcciones de la auditoría ══
+  const CBU = '0000003100012345678901', HOUR = 3600000;
+  const bank = (x, f) => { const outs = []; Object.assign(x.scope, { hgcashPay: { isEnabled: () => true, createCashOut: async (o) => { outs.push(o); return f ? f(outs.length) : { ok: true, data: { id: 'H1' } }; } }, _hgAccounts: [], resolveHgcashAccountId: async () => 'acc', getPublicBaseUrl: () => 'x' }); return outs; };
+  const small = (x, o) => { const m = mk('m1', Object.assign({ amount: 3000, matchStatus: 'needs_review', matchedUserId: 'u1', matchedUsername: 'juan1', fromCBU: CBU }, o)); x.mov.rows.push(m); return m; };
+  const refund = async (x) => { const q = await x.F._refundBelowMinMovement({ ...x.m('m1') }, { by: 'auto', amount: 3000, minDep: 5000, toCBU: CBU }); await tick(); return q; };
+  // A1
+  for (const mode of ['block', 'warn']) {
+    [a, b] = pair(mode); await a.load('m1', { amount: 3000 }); const outs = bank(b); small(b); r = await refund(b);
+    t(`A1 (${mode}): menor al mínimo ya CARGADA en otra app ⇒ no se devuelve, a revisión con aviso`, r.ok === false && r.shared === true && outs.length === 0 && b.m('m1').matchStatus === 'needs_review' && /^ya cargada en a\.com/.test(b.m('m1').chargeError) && b.has(/NO se devolvió/) === 1 && b.has(/Se cargó igual/) === 0, [r, b.m('m1'), b.notes]);
+  }
+  for (const [mode, n] of [['block', 0], ['warn', 1]]) {
+    [a, b] = pair(mode); await a.ledger.claim('a.com', ['c:' + COELSA], { username: 'juan1' }); let outs = bank(b); small(b); r = await refund(b);
+    t(`A1 (${mode}): solo tomada en otra app ⇒ ${n ? 'sigue y avisa' : 'a revisión'}`, outs.length === n && b.m('m1').matchStatus === (n ? 'refunded' : 'needs_review') && b.has(n ? /MODO AVISO — se devolvió/ : /la tiene tomada/) === 1, [r, b.notes]);
+    [b] = pair(mode); outs = bank(b); small(b); sharedDown = true; r = await refund(b);
+    t(`A1 (${mode}): base común caída ⇒ ${n ? 'sigue' : 'a revisión con aviso'}`, outs.length === n && b.m('m1').matchStatus === (n ? 'refunded' : 'needs_review') && b.has(/no se pudo consultar/) === (n ? 0 : 1), [r, b.notes]);
+  }
+  [a, b] = pair(); bank(b); small(b); await refund(b); t('A1: devuelta ⇒ queda CARGADA por "devolución" sin esperar la sincronización', rowsT().length === 2 && rowsT().every((x) => x.state === 'charged' && x.via === 'devolución' && x.app === 'b.com'), rowsT());
+  await a.load('m1', { amount: 3000 }); t('A1: …y otra app ya no la carga', a.paid.length === 0 && a.m('m1').matchStatus === 'duplicate');
+  [b] = pair(); bank(b, () => ({ ok: false, error: 'HTTP 409 duplicate externalID', httpStatus: 409 })); small(b); r = await refund(b); t('A1: el banco contesta "duplicate" ⇒ también cargada', r.ok === true && rowsT().length === 2 && rowsT().every((x) => x.state === 'charged'));
+  [b] = pair(); bank(b, () => ({ ok: false, error: 'HTTP 422 cbu inexistente', httpStatus: 422 })); small(b); r = await refund(b); t('A1: rechazo claro ⇒ se suelta y vuelve a la bandeja', r.ok === false && rowsT().length === 0 && b.m('m1').matchStatus === 'needs_review' && !b.m('m1').sharedDoubt);
+  [a, b] = pair(); bank(b, (i) => (i === 1 ? { ok: false, error: 'timeout of 30000ms exceeded' } : { ok: false, error: 'HTTP 422', httpStatus: 422 })); small(b); await refund(b); const n1 = rowsT().length; await refund(b);
+  t('A1: sin respuesta del banco ⇒ sigue tomada, aunque el reintento se rechace', n1 === 2 && rowsT().length === 2 && b.m('m1').sharedDoubt === true); await a.load('m1', { amount: 3000 }); t('A1: …y otra app no la carga', a.paid.length === 0);
+  t('A1: qué es un rechazo claro del banco', [{ error: 'Falta accountId de la cuenta hgcash' }, { httpStatus: 400 }, { httpStatus: 403 }].every((x) => b.F._sharedCashOutRejected(x)) && ![{ error: 'timeout of 30000ms exceeded' }, { error: 'socket hang up' }, { httpStatus: 409 }, { httpStatus: 429 }, { httpStatus: 502 }, {}].some((x) => b.F._sharedCashOutRejected(x)));
+  [b] = pair('off'); { const outs = bank(b); small(b); r = await refund(b); t('A1 APAGADO: devuelve igual que hoy y no toca la base común ni deja marcas', r.ok === true && outs.length === 1 && Object.keys(shared.cs).length === 0 && !('sharedDoubt' in b.m('m1'))); }
+  for (const other of [true, false]) { // camino automático: hgcashAutoCarga
+    [a, b] = pair(); if (other) await a.load('m1', { amount: 3000 }); else await a.ledger.claim('a.com', ['c:' + COELSA], { username: 'juan1' }); const outs = bank(b), sent = []; Object.assign(b.scope, { _hgMovementAutoOff: () => null, getMinDepositArs: async () => 5000, renderSystemCommand: async () => 'menor al mínimo', BELOW_MIN_DEFAULT: 'x', _sendUserSystemMessage: async (u, x) => { sent.push(x); } });
+    const m = small(b, { matchStatus: 'pending' }); b.comp.rows.push(rc({ amount: 3000 })); await b.F.hgcashAutoCarga({ movement: { ...m }, comprobante: { ...b.c() }, mode: 'auto' }); await tick();
+    t(`A1 automática: ${other ? 'cargada en otra app ⇒ ni devuelve, ni carga, ni le escribe al cliente' : 'tomada ⇒ avisa al cliente como siempre'}; el motivo no se pisa`, outs.length === 0 && b.paid.length === 0 && sent.length === (other ? 0 : 1) && b.m('m1').matchStatus === 'needs_review' && (other ? /^ya cargada en a/ : /^tomada \(sin terminar\) en a/).test(b.m('m1').chargeError), [b.m('m1'), sent, b.logs]);
+  }
+  // M1
+  const REAL = [['está demorada', { success: false, error: 'La plataforma está demorada. Reintentá en un momento.', httpStatus: null }], ['no se pudo conectar', { success: false, error: 'No se pudo conectar con la plataforma. Reintentá en un momento.', httpStatus: null }], ['mantenimiento', { success: false, error: 'La plataforma está en mantenimiento. Reintentá en unos minutos.', httpStatus: 503 }], ['credenciales', { success: false, error: 'La plataforma rechazó nuestras credenciales. Avisale al soporte.', httpStatus: 401 }], ['un texto que nadie previó', { success: false, error: 'algo raro', httpStatus: null }]];
+  t('M1: los textos de la prueba son los REALES de giroxService', REAL.slice(0, 4).every(([, x]) => fs.readFileSync(path.join(root, 'src/services/giroxService.js'), 'utf8').includes(x.error)));
+  for (const [n, res] of REAL) {
+    const out = []; for (const how of ['ciclo', 'reintento', 'a mano']) {
+      [a, b] = pair(); a.plat = async () => res; await a.load('m1'); for (const x of rowsT()) x.at = new Date(Date.now() - HOUR); await b.call('POST /api/admin/shared-ledger/release', { movementId: 'm1' }); b.mov.rows.push(mk('m1', { matchStatus: 'pending' })); await b.call('POST /api/admin/shared-ledger/release', { movementId: 'm1' }); await b.load('m1');
+      if (how === 'ciclo') await a.F._sharedSyncTick(); else if (how === 'reintento') await a.load('m1'); else await a.call('POST /api/admin/deposit', { userId: 'u1', amount: 5000 });
+      out.push(b.paid.length === 1 && a.paid.length === 0 && a.m('m1').matchStatus !== 'duplicate' && a.m('m1').sharedDoubt === true && a.m('m1').sharedTakenBy === 'b.com');
+    }
+    t(`M1: "${n}" y después la cargó otra app ⇒ la de acá no se cierra como repetida (ciclo, reintento, a mano)`, out.every(Boolean), [out, a.m('m1')]);
+  }
+  [a] = pair(); a.plat = async () => LOST; await a.load('m1'); a.plat = async () => NO; await a.load('m1'); t('M1: sin respuesta y después rechazo claro ⇒ sigue tomada y en duda', rowsT().length === 2 && a.m('m1').sharedDoubt === true);
+  // M2
+  for (const [mode, n] of [['warn', 0], ['block', 1]]) for (const how of ['modal', 'confirmar']) {
+    [a] = pair(mode); if (how === 'modal') a.scope.getHgcashConfig = async () => { throw new Error('base'); }; else { a.comp.rows.push(rc({ matchedMovementId: 'm1' })); a.mov.rows.push(mk('m1', { matchStatus: 'error', matchedUserId: 'u1' })); const f0 = a.mov.findOne; a.mov.findOne = (q) => { if (/_sharedManualGate/.test(new Error().stack)) throw new Error('base'); return f0(q); }; }
+    r = how === 'modal' ? await a.call('POST /api/admin/deposit', { userId: 'u1', amount: 5000 }) : await a.call('POST /api/admin/deposit-reviews/:id/confirm', {}, { params: { id: 'c1' } });
+    t(`M2 (${mode}, ${how}): un error al leer la transferencia no corta la carga a mano${n ? ' (avisa como con la base común caída)' : ''}`, r.code === 200 && a.paid.length === 1 && a.has(/SIN poder consultar/) === n, [r, a.notes, a.logs]);
+  }
+  // M3
+  for (const [n, o] of [['sin COELSA', {}], ['con COELSA mal leído', { coelsaId: COELSA2 }]]) {
+    [a, b] = pair(); await a.adv(o); r = await b.adv(); t(`M3 (frenar): otra app la adelantó ${n} ⇒ acá no se adelanta`, a.paid.length === 1 && r === false && b.paid.length === 0 && b.has(/No se ADELANTÓ/) === 1, b.notes);
+    [a, b] = pair('warn'); await a.adv(o); r = await b.adv(); t(`M3 (aviso): otra app la adelantó ${n} ⇒ adelanta y avisa`, r === true && b.paid.length === 1 && b.has(/MODO AVISO — se ADELANTÓ/) === 1, b.notes);
+    [a, b] = pair(); await a.adv(o); await b.load('m1'); t(`M3: adelantada ${n} ⇒ la otra app avisa al cargar la transferencia real`, b.has(/sin transferencia \(o ADELANTADA\)/) === 1, b.notes);
+  }
+  // M4
+  const REL = 'POST /api/admin/shared-ledger/release', old = (x, h) => { x.c('adv1').advance.creditedAt = new Date(Date.now() - h * HOUR); x.c('adv1').createdAt = new Date(Date.now() - h * HOUR); }, rec = async (x) => { Object.assign(x.scope, { _advanceRepair: async () => {}, _knownSendersOf: async () => ({}), _advanceMovementFits: () => true }); await x.F._advanceReconcile({}); await tick(); };
+  const verify = (x) => x.F._advanceVerify(structuredClone(x.c('adv1')), { by: 'banco', movement: { ...x.m('m1') } });
+  for (const state of ['charged', 'claimed']) {
+    [a, b] = pair(); await b.adv(); if (state === 'charged') await a.load('m1'); else await a.ledger.claim('a.com', ['c:' + COELSA], { username: 'juan1' }); b.mov.rows.push(mk('m1', { matchStatus: 'pending' })); await verify(b); const st = b.c('adv1').advance.sharedTaken;
+    old(b, 100); await rec(b); r = await b.call('GET /api/admin/api-failures'); const it = (r.j.items || []).find((x) => x.id === 'adv1');
+    t(`M4: transferencia ${state === 'charged' ? 'cargada' : 'tomada'} en otra app ⇒ marca con app y estado, en la lista, y NO se rechaza sola a las 96 h`, st && st.app === 'a.com' && st.state === state && st.movementId === 'm1' && b.c('adv1').advance.status === 'unverified' && !b.user.rows[0].fraudReview && it && it.pending === true && it.advShared.app === 'a.com' && it.advShared.state === state, [st, b.c('adv1').advance, r.j]);
+  }
+  for (const x of rowsT()) x.at = new Date(Date.now() - HOUR); r = await b.call(REL, { movementId: 'm1' }); t('M4: al Soltar, la transferencia vuelve a "pending" para la adelantada que la espera', b.m('m1').matchStatus === 'pending' && b.m('m1').chargeError === null && b.c('adv1').advance.sharedTaken.state === 'released', [r, b.m('m1')]);
+  b.mov.rows[0].createdAt = new Date(Date.now() - 99 * HOUR); await rec(b); t('M4: …y se verifica sola en la pasada siguiente (aunque tenga más de 4 días), sin rechazarla', b.c('adv1').advance.status === 'verified' && b.c('adv1').advance.sharedTaken === null && b.m('m1').matchStatus === 'auto_charged' && !b.user.rows[0].fraudReview && b.paid.length === 1, b.c('adv1').advance);
+  [a, b] = pair(); await b.adv(); await a.ledger.claim('a.com', ['c:' + COELSA], {}); b.mov.rows.push(mk('m1', { matchStatus: 'pending' })); await verify(b); rowsT().length = 0; r = await b.call(REL, { movementId: 'm1' }); t('M4: si la otra app ya la había soltado sola, Soltar también la destraba', r.j.free === true && b.m('m1').matchStatus === 'pending', r);
+  [a, b] = pair(); await b.adv(); await a.load('m1'); b.mov.rows.push(mk('m1', { matchStatus: 'pending' })); await b.F._sharedSyncTick(); old(b, 100); await rec(b); t('M4: cerrada por la sincronización ⇒ misma marca, tampoco se rechaza sola', b.c('adv1').advance.sharedTaken.state === 'charged' && b.c('adv1').advance.status === 'unverified');
+  [a, b] = pair(); await b.adv({ originHolder: null }); await a.load('m1'); b.mov.rows.push(mk('m1', { matchStatus: 'pending', createdAt: new Date(Date.now() - 99 * HOUR) })); await b.F._sharedSyncTick(); b.m('m1').matchStatus = 'duplicate'; b.m('m1').sharedTakenBy = 'a.com'; old(b, 100); await rec(b); await rec(b); t('M4: sin marca (titular no leído) pero con una transferencia de ese monto frenada por el registro ⇒ la decide una persona, con un aviso', b.c('adv1').advance.status === 'unverified' && b.c('adv1').advance.sharedTaken.app === 'a.com' && b.has(/NO se rechazó sola/) === 1 && !b.user.rows[0].fraudReview, b.notes);
+  for (const mode of ['off', 'block']) { [a] = pair(mode); await a.adv(); old(a, 100); await rec(a); t(`M4 (${mode}): sin nada del registro, a los 4 días se rechaza como siempre`, a.c('adv1').advance.status === 'rejected' && a.user.rows[0].fraudReview.status === 'watch'); }
+  // M5
+  [a, b] = pair(); await a.load('m1'); t('M5: la automática queda CARGADA apenas la plataforma confirma (sin esperar el ciclo)', rowsT().length === 2 && rowsT().every((x) => x.state === 'charged'));
+  [a, b] = pair(); a.mov.rows.push(mk('m1', { matchStatus: 'pending', matchedUserId: 'u1' })); await a.call('POST /api/admin/deposit', { userId: 'u1', amount: 5000 }); t('M5: la manual también', rowsT().length === 2 && rowsT().every((x) => x.state === 'charged' && x.via === 'a mano'));
+  [a] = pair(); a.scope.sharedLedger = Object.assign({}, a.ledger, { markCharged: () => new Promise(() => {}) }); await a.load('m1'); t('M5: anotar no demora la carga (base común colgada)', a.paid.length === 1 && a.m('m1').matchStatus === 'auto_charged');
+  a.scope.sharedLedger = Object.assign({}, a.ledger, { markCharged: () => { throw new Error('x'); } }); await a.load('m2', { coelsaCode: null }, 'c2'); t('M5: …ni la hace fallar', a.paid.length === 2 && a.m('m2').matchStatus === 'auto_charged');
+  [a, b] = pair(); for (let i = 0; i < 450; i++) a.mov.rows.push(mk('v' + i, { coelsaCode: null, matchStatus: 'auto_charged', chargedAt: new Date(Date.now() - 2 * 24 * HOUR - i) })); a.mov.rows.push(mk('m1', { matchStatus: 'auto_charged', chargedAt: new Date() })); await a.F._sharedSyncTick(); t('M5: con 450 cargas atrasadas, la más nueva se anota en la primera pasada', a.m('m1').sharedSync === 'ok' && rowsT().some((x) => x._id === 'c:' + COELSA && x.state === 'charged'));
+  [a, b] = pair('warn'); await a.ledger.claim('a.com', ['c:' + COELSA], { username: 'juan1' }); await b.load('m1'); await b.F._sharedSyncTick(); t('M5: pisar una que otra app tenía tomada se alerta UNA vez (la sincronización ya la vería propia)', b.has(/🚨 POSIBLE CARGA DOBLE/) === 1 && b.m('m1').sharedSync === 'conflict', b.notes);
+  // M6
+  const DEP = 'POST /api/admin/deposit', auto = async (n, want) => { const p = await b.load('m1'); t('M6: ' + n, b.paid.length === (want ? 1 : 0) && (want || p.matchStatus === 'duplicate'), [p, rowsT()]); };
+  [a, b] = pair(); a.comp.rows.push(rc({ coelsaId: COELSA, amount: 4000 })); r = await a.call('POST /api/admin/deposit-reviews/:id/confirm', { amount: 5000 }, { params: { id: 'c1' } }); await auto('Confirmar un comprobante con COELSA antes del aviso del banco ⇒ la otra app ya no carga esa transferencia', false);
+  [a, b] = pair(); a.comp.rows.push(rc({ coelsaId: COELSA })); await a.call(DEP, { userId: 'u1', amount: 5000 }); await auto('modal: un único comprobante reciente de ese monto con COELSA ⇒ tampoco', false);
+  [a, b] = pair(); a.comp.rows.push(rc({ coelsaId: COELSA }), rc({ id: 'c9', coelsaId: COELSA2 })); await a.call(DEP, { userId: 'u1', amount: 5000 }); await auto('modal: dos comprobantes posibles ⇒ no se adivina (solo el aviso)', true); t('M6: …y la otra app recibe el aviso', b.has(/carga A MANO sin transferencia/) === 1);
+  [a, b] = pair(); a.comp.rows.push(rc({ coelsaId: COELSA }), rc({ id: 'c9' })); await a.call(DEP, { userId: 'u1', amount: 5000 }); await auto('modal: otro comprobante del mismo monto sin COELSA ⇒ tampoco se adivina', true);
+  [a, b] = pair(); a.comp.rows.push(rc({ coelsaId: COELSA, amount: 4000 })); await a.call(DEP, { userId: 'u1', amount: 5000 }); await auto('modal: el comprobante es de otro monto ⇒ no se anota', true);
+  [a, b] = pair('warn'); await b.load('m1'); a.comp.rows.push(rc({ coelsaId: COELSA })); await a.call(DEP, { userId: 'u1', amount: 5000 }); t('M6 (aviso): a mano con un comprobante ya cargado en otra app ⇒ carga y alerta carga doble', a.paid.length === 1 && a.has(/POSIBLE CARGA DOBLE/) === 1, a.notes);
+  // bajas
+  for (const status of ['verified', 'rejected']) { [a, b] = pair(); await b.adv(); b.c('adv1').advance.status = status; await a.load('m1'); b.mov.rows.push(mk('m1', { matchStatus: 'pending' })); await b.F._sharedSyncTick(); t(`baja: adelantada "${status}" a mano y la transferencia la cargó otra app ⇒ alerta`, b.has(/PRIORIDAD ALTA — POSIBLE CARGA DOBLE/) === 1); }
+  [a] = pair(); a.mov.rows.push(mk('m1', { matchStatus: 'redirected', platformChosenAt: new Date() }), mk('m2', { coelsaCode: null, matchStatus: 'refunded', refundedAt: new Date() })); await a.F._sharedSyncTick(); t('baja: lo derivado y lo devuelto también se anota en el ciclo', rowsT().length === 3 && rowsT().every((x) => x.state === 'charged') && a.m('m1').sharedSync === 'ok' && a.m('m2').sharedSync === 'ok', rowsT());
+  for (const down of [true, false]) {
+    [a] = pair(); for (let i = 0; i < 5; i++) { a.comp.rows.push(rc({ id: 'k' + i, userId: 'x' + i, originHolder: 'PERSONA NUMERO ' + 'ABCDE'[i] })); } let n = 0; const claim = a.ledger.sameHolder; a.scope.sharedLedger = Object.assign({}, a.ledger, { sameHolder: (...x) => { n++; return claim(...x); } });
+    Object.assign(a.scope, { _cronClaim: async () => true, _advanceRepair: async () => {}, getAdvanceConfig: async () => ({ enabled: true, maxOpenArs: 0 }), _bankInboundState: async () => ({ down: true, manual: true, why: 'x' }), _advWaitingQ: () => ({ advance: null }), _advanceEligible: async () => ({ ok: true, user: a.user.rows[0], platform: 'girox' }) }); a.comp.aggregate = async () => []; sharedDown = down; await a.F._advanceTick();
+    t(down ? 'baja: la base común no contesta ⇒ la pasada de adelantos corta en el primero' : '…y con la base bien los adelanta a todos', down ? n === 1 && a.paid.length === 0 : a.paid.length === 5, [n, a.paid.length, a.logs]);
+  }
 
   // ── panel ──
   [a, b] = pair('off'); const G = 'GET /api/admin/shared-ledger', S = 'POST /api/admin/shared-ledger';

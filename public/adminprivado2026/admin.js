@@ -7984,6 +7984,7 @@ function _advItemHtml(c, fm, fd, chip) {
     return '<div style="border-top:1px solid var(--p-border,#e2e2e2);padding:8px 0;font-size:12.5px' + (c.advStatus === 'verified' ? ';opacity:.6' : '') + (c.problem ? ';border-left:3px solid var(--p-red,#d23a4e);padding-left:8px' : '') + '">' +
         '⚡ <b>' + escapeHtml(c.username || '') + '</b> · ' + fm(c.amount) + (c.bonus ? ' + bono ' + fm(c.bonus) : '') + ' · ADELANTADA · comprobante ' + fd(c.at) +
         '<div style="color:var(--p-muted,#767676)">Para buscar en el banco: ' + (c.fromName ? escapeHtml(c.fromName) : 'titular —') + (c.fromCbuTail ? ' · CBU ' + escapeHtml(c.fromCbuTail) : '') + (c.operation ? ' · op. ' + escapeHtml(String(c.operation)) : '') + (c.movementAt ? ' · entró ' + fd(c.movementAt) : '') + '</div>' +
+        (c.advShared ? '<div style="color:var(--p-red,#d23a4e)">🔗 ' + (c.advShared.state === 'released' ? 'La transferencia figuraba en otra app y ya se soltó: si coincide, se verifica sola en la próxima pasada.' : 'Su transferencia ' + (c.advShared.state === 'charged' ? 'YA SE CARGÓ' : 'figura tomada (sin terminar)') + ' en ' + escapeHtml(c.advShared.app || 'otra app') + (c.advShared.username ? ' (@' + escapeHtml(c.advShared.username) + ')' : '') + ' (' + fd(c.advShared.at) + '). No se rechaza sola: puede ser el mismo cliente en las dos apps y no un comprobante trucho.') + '</div>' : '') +
         '<div>' + st + '</div><div style="margin-top:5px;display:flex;gap:6px;align-items:center;flex-wrap:wrap"><button class="btn-secondary btn-small" onclick="openChatFromDelay(\'' + c.userId + '\')">💬 Chat</button> ' + btn + '</div></div>';
 }
 async function advVerdict(id, verdict) {
@@ -9988,8 +9989,8 @@ async function sharedRelease(movementId) {
     try {
         const r = await authFetch('/api/admin/shared-ledger/release', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ movementId }) });
         const j = await r.json().catch(() => ({}));
-        showToast(!r.ok ? (j.error || 'No se pudo') : (j.released ? 'Suelta: ya se puede cargar a mano' : 'No se soltó: ya figura cargada o la tomaron hace menos de 30 minutos'), r.ok && j.released ? 'success' : 'error');
-        if (r.ok && j.released) loadHgcashMovements(window._hgcashPage || 1);
+        showToast(!r.ok ? (j.error || 'No se pudo') : (j.released || j.free ? 'Suelta: ya se puede cargar a mano' : 'No se soltó: ya figura cargada o la tomaron hace menos de 30 minutos'), r.ok && (j.released || j.free) ? 'success' : 'error');
+        if (r.ok && (j.released || j.free)) loadHgcashMovements(window._hgcashPage || 1);
     } catch (_) { showToast('Error de conexión', 'error'); }
 }
 async function sharedRemoveApp(name) {

@@ -290,7 +290,9 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
   carga de prueba no se marca (`_testDeposit`). Test: `node scripts/test-dni-cbu.js`.
 - **Registro compartido entre apps (#1181, réplica #251 de AUTOREEMBOLSOS; APAGADO de fábrica, `Config['sharedledger']`):** todo camino NUEVO que acredite una
   transferencia del banco llama a `_sharedClaim` (a mano: `_sharedManualGate`) UNA vez antes de la plataforma, y suelta con `await _sharedRelease` SOLO si la
-  carga seguro no salió (`_sharedNotCharged`; un timeout, 5xx o excepción NO suelta). `src/services/sharedLedger.js` y la normalización del titular son
+  carga seguro no salió (`_sharedNotCharged` y sin un intento dudoso antes, `sharedDoubt`; un timeout, 5xx o excepción NO suelta).
+  Devolver plata de una transferencia también reclama (`_sharedRefundClaim`: ya cargada en otra app ⇒ no se devuelve, tampoco en aviso). Una adelantada con
+  `advance.sharedTaken` no se rechaza sola: la decide una persona (#1181b). `src/services/sharedLedger.js` y la normalización del titular son
   IGUALES en todas las apps: no tocarlas en una sola. `BANK_SHARED_URI` nunca en un log, el panel ni el repo. Cada AWS necesita su nombre (`SITE_URL` o
   `BANK_SHARED_APP`). Una adelantada con `advance.shSent` distinto de `false` pudo salir: no frenarla. No renombrar `// ===== #251 REGISTRO COMPARTIDO =====` / su
   `fin`. Detalle en `docs/ARCHITECTURE.md` → "🔗 Registro compartido". Test: `node scripts/test-shared-ledger.js`.
