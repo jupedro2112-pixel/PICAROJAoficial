@@ -38,6 +38,15 @@ const { getPeriodRange } = require('../utils/periodKey');
 const AR_TZ = 'America/Argentina/Buenos_Aires';
 const DEFAULT_EPOCH = '2026-07'; // primer mes con datos en 1girox (migración 2026-07-31)
 const BATCH_SIZE = 100; // límite del POST /players/stats/batch
+// #1178 VIP-PARCIAL (réplica #277 de BUFFALOGIROX): las lecturas de stats con key de PUBLICISTA se cortan seguido y un grupo
+// cortado tiraba la tanda entera ⇒ progreso VIP congelado días. Ahora: espera más larga solo acá y lectura PARCIAL (se guarda lo
+// que contestó; lo cortado se reintenta en el próximo tick). Escribir parcial es seguro: buckets con $set por usuario y acumulado
+// con $max. retryable:false: un grupo cortado no se reintenta 4 veces en la misma pasada (alargaba el tick y castigaba a una key
+// que ya viene lenta): el próximo tick (30 min) es el reintento.
+function _statsOpts() {
+  const t = Number(process.env.VIP_STATS_TIMEOUT_MS);
+  return { partial: true, retryable: false, timeoutMs: Number.isFinite(t) && t >= 5000 ? t : 35000 };
+}
 const DISABLED_KEY = 'vip_levels_disabled';
 
 /**
@@ -182,11 +191,15 @@ async function _syncChunk(chunk, ctx) {
 
   // 1) Mes CORRIENTE (siempre): desde el día 1 hasta ahora.
   const curRange = getPeriodRange(curKey);
-  const curRes = await girox.getPlayersStatsBatch(usernames, curRange.fromDate, now, 'vip-cur');
+  const curRes = await girox.getPlayersStatsBatch(usernames, curRange.fromDate, now, 'vip-cur', _statsOpts());
   if (!curRes.success) {
     logger.warn(`[vip] batch mes corriente falló: ${curRes.error || 's/detalle'}`);
     summary.errors += 1;
     return; // sin datos frescos no hay nada que recalcular en este chunk
+  }
+  if (curRes.partial) { // #1178 VIP-PARCIAL: se sigue con los que contestaron
+    logger.warn(`[vip] batch mes corriente PARCIAL: ${(curRes.failed || []).length}/${usernames.length} sin dato (${curRes.error || 's/detalle'}) — se reintentan en el próximo tick`);
+    summary.errors += 1;
   }
   await _storeBatch(curRes.players, byLower, curKey, false, ctx);
 
@@ -209,11 +222,15 @@ async function _syncChunk(chunk, ctx) {
           (!u.createdAt || new Date(u.createdAt).getTime() - 45 * 24 * 60 * 60 * 1000 <= range.toDate.getTime())
         );
         if (pending.length === 0) continue;
-        const r = await girox.getPlayersStatsBatch(pending.map((u) => u.username), range.fromDate, range.toDate, `vip-${mk}`);
+        const r = await girox.getPlayersStatsBatch(pending.map((u) => u.username), range.fromDate, range.toDate, `vip-${mk}`, _statsOpts());
         if (!r.success) {
           logger.warn(`[vip] batch ${mk} falló: ${r.error || 's/detalle'}`);
           summary.errors += 1;
           continue;
+        }
+        if (r.partial) { // #1178 VIP-PARCIAL: los cortados no quedan cerrados ⇒ el próximo sweep los vuelve a pedir
+          logger.warn(`[vip] batch ${mk} PARCIAL: ${(r.failed || []).length}/${pending.length} sin dato`);
+          summary.errors += 1;
         }
         await _storeBatch(r.players, byLower, mk, true, ctx);
         summary.closed += Object.keys(r.players || {}).length;

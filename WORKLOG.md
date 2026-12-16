@@ -16149,3 +16149,19 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
   `test-sorteos-server`). e2e local con server real (todo en 127.0.0.1): 54 OK, apagada idéntica a `main`; incluye `#x` con pedido crudo,
   H2 con las tres formas del destino y la carga automática con la IA contestando dos objetos. **NO probado:** navegador real, Finpro de punta
   a punta, dos instancias reales (la llave sin memoria solo en frío), base / banco / IA reales; el #242d no tiene caso e2e propio.
+
+### 1178. 🏆 Niveles VIP — lectura PARCIAL del batch de stats (réplica #277 de BUFFALOGIROX)
+- **Problema:** `getPlayersStatsBatch` (`src/services/giroxService.js`) agrupa por key (master / cada publicista) y si UN grupo fallaba
+  devolvía fallo para TODA la tanda. Las keys de publicista se cortan seguido ⇒ el motor VIP (`vipLevelService._syncChunk`) descartaba los
+  datos de todos los de esa tanda de 100 y el progreso VIP quedaba congelado días.
+- **Arreglo (opt-in):** `getPlayersStatsBatch(..., label, opts)` acepta `opts.partial` (un grupo cortado no tira a los demás: devuelve
+  `success:true, partial:true, failed:[usernames], error`; si NINGÚN grupo contestó ⇒ `success:false`), `opts.timeoutMs` (llega a
+  `_request` → timeout de axios) y `opts.retryable`. Solo lo usa el VIP vía `_statsOpts()` = `{ partial:true, retryable:false,
+  timeoutMs: VIP_STATS_TIMEOUT_MS || 35000 }` (mes corriente y meses pasados del sweep); parcial ⇒ warn + `summary.errors += 1` y sigue.
+  Escribir parcial es seguro: buckets con `$set` por usuario, acumulado con `$max`; un mes pasado cortado no queda cerrado y el próximo
+  sweep lo vuelve a pedir. Sin reintentos en la misma pasada: el próximo tick (30 min) es el reintento.
+- **Diferencia con el origen:** acá `getPlayersStatsBatch` no tenía parámetro `opts` (en BUFFALOGIROX ya existía con `retryable`, #212):
+  se agregó entero. Sin `opts` el comportamiento de reembolsos / referidos / sorteos / fraude / espejo es exactamente el de siempre
+  (con reintentos, 20 s, falla toda la tanda). El test simula además `giroxSimulator` (#616, carga mongoose).
+- **Tests:** `node scripts/test-vip-partial.js` 7 OK. Suite completa OK salvo los 3 de siempre (`test-server-boot`, `test-sorteos-front`,
+  `test-sorteos-server`). Sin `function` duplicadas en `server.js`. Env nueva opcional `VIP_STATS_TIMEOUT_MS` (ARCHITECTURE).

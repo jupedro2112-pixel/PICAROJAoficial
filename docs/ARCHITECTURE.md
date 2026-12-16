@@ -618,6 +618,7 @@ tenían los 4 clientes viejos.
 | `VIP_WAGER_SCOPE` | `casino` | Qué apostado suma para el nivel (`casino` \| `total`) |
 | `VIP_WAGER_EPOCH` | `2026-07` | Primer mes que se acumula (cuando arrancó 1girox) |
 | `VIP_ACTIVE_DAYS` | `3` | Días de `lastLogin` que definen "activo" para el tick de 30 min |
+| `VIP_STATS_TIMEOUT_MS` | `35000` | Espera de las lecturas de stats del VIP (lectura PARCIAL: un grupo cortado no tira la tanda, #1178) |
 
 Opcionales/afinado: `GIROX_TIMEOUT_MS` (20000) y las `GIROX_MIGRATION_*` del script.
 🪦 `GIROX_ADMIN_*` y `GIROX_AGENT_USER_ID` se fueron con el scraping del panel (#101).
@@ -822,7 +823,8 @@ VIPCARGAS con su JWT, y el cliente nunca más necesita conocer su clave del casi
   Bonificaciones). Validación: `node scripts/test-cashback-spec.js` (tabla §7).
 - **Niveles VIP** (2026-08-03; escalera de **1win** desde #292 2026-10-17, antes Stake): se sube por APOSTADO acumulado de
   por vida (buckets `VipWagerMonth`, ver §2 y el motor en
-  `src/services/vipLevelService.js`). Escalera en `src/utils/vipLevels.js`: 19 niveles (Bronce II US$5k … Black V
+  `src/services/vipLevelService.js`; lee el batch de stats en modo PARCIAL — un grupo de key de publicista que se corta
+  no tira los datos de los demás, solo esos esperan al próximo tick, #1178). Escalera en `src/utils/vipLevels.js`: 19 niveles (Bronce II US$5k … Black V
   US$5.000M) × tasa (1500) — Bronce II $7,5M ARS apostados; bono al subir 0,1% del umbral, rakeback 0,10–0,80%.
   **Editable** desde el panel (Configuración → Niveles VIP → escalera): `Config['vipLevelsConfig']` con overrides
   por idx (nombre, thresholdArs, levelUpBonusArs, rakebackPct) + `usdArsRate`; `POST /api/admin/vip-levels/table`
