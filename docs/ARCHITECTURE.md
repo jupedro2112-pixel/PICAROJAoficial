@@ -2585,7 +2585,7 @@ marcar su Transaction con `_dniCbuDepositAcct` (si no, esa plata no cuenta para 
 Una transferencia termina en carga O en devolución. `BankMovement.opDoubt` (`refund` / `charge`, cada uno `{at, by, n, open, ref}`) recuerda un intento en curso (`open`) o que
 pudo haber salido. `charge.used` = la carga ENTRÓ pero no consumió la transferencia (Confirmar por otro monto): `{amount, username}` dice cuál fue.
 
-**A la vez (#1182b):** `_opDoubtMark` escribe y devuelve cómo estaba la transferencia en UNA operación (`findOneAndUpdate`, `new:false`): la segunda en escribir ve a la
+**Una sola lectura (#1182c):** `_opDoubtManualGate` busca la transferencia en UNA consulta con todos los estados (no partirla en dos). **A la vez (#1182b):** `_opDoubtMark` escribe y devuelve cómo estaba la transferencia en UNA operación (`findOneAndUpdate`, `new:false`): la segunda en escribir ve a la
 primera y no llama. Frenar = `_opDoubtBack` (saca su marca; suelta el registro solo si el otro lado no sigue) + devolver el bono / el candado. Un intento abierto hace
 menos de 3 min (`OD_FLY_MS`) no se puede confirmar encima. `doubtForce` = movementId confirmados (el 409 manda `doubtId`).
 

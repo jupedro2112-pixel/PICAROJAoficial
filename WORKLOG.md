@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-16** (#1182b)
+> **Última actualización: 2026-12-16** (#1182c)
 
 ## Sesión 2026-11-09
 
@@ -16280,6 +16280,14 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
   (no hay cómo saber que es la misma plata).
 - Comparado con el commit anterior en 39 escenarios normales (carga, bono, rechazo, Confirmar, devolución, adelantada, con el registro apagado / aviso / frenar): mismo
   resultado; lo único distinto es un `opDoubt: {}` vacío después de un rechazo claro. Test: `node scripts/test-shared-ledger.js` (176 casos).
+
+### 1182c. ⚠️ Carga y devolución: últimos detalles de la auditoría (aprobada para desplegar)
+- **Una sola lectura** (`_opDoubtManualGate`): con dos, una transferencia que cambiaba de estado en el medio no aparecía en ninguna y se cargaba sin preguntar. Incluye las
+  que la automática está cargando en ese momento (`claiming`).
+- **`_hgcashManualCandidate` con `preferId`:** si la que corresponde existe pero no está disponible, no se consume otra igual del cliente.
+- Una devolución cortada que ya se resolvió con otra carga no vuelve a preguntar.
+- 6.000 operaciones simultáneas al azar: 0 con carga y devolución juntas (la versión anterior: 3; antes de #1182b: 94 de 600).
+- **Queda:** dos cargas a mano de la misma transferencia en el mismo instante, con una devolución en el medio, pueden entrar las dos (11 de 6.000 en el simulador; antes 28).
 
 ### 1182b. ⚠️ Carga y devolución de la misma transferencia: correcciones de la auditoría — panel v341 — SIEMPRE activo
 - **M1 — a la vez:** cada lado miraba al otro ANTES de escribir su marca, y podían salir los dos. Ahora la marca se escribe y en la misma operación se ve cómo estaba la

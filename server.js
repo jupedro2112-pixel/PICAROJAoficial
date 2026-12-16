@@ -3974,7 +3974,13 @@ async function _hgcashManualCandidate(userId, amount, opts) {
   }).sort({ createdAt: -1 }).limit(10).lean();
   const ex = (opts && opts.excludeIds) || [];
   const same = cands.filter(m => _amountsEqual(m.amount, amount) && !ex.includes(m.movementId));
-  return (opts && opts.preferId && same.find(m => m.movementId === opts.preferId)) || same[0] || null;
+  if (opts && opts.preferId) {
+    const pf = same.find(m => m.movementId === opts.preferId); if (pf) return pf;
+    // #1182c: la que corresponde existe pero ahora no está disponible (se está devolviendo / cargando): no consumir OTRA igual del cliente.
+    const x = await BankMovement.findOne({ movementId: opts.preferId }).select('amount').lean();
+    if (x && _amountsEqual(x.amount, amount)) return null;
+  }
+  return same[0] || null;
 }
 // Cuando un operador carga MANUAL a un usuario, si había un movimiento hgcash
 // matcheado a ese usuario por el MISMO monto (que no se pudo auto-cargar), lo
@@ -11375,11 +11381,18 @@ async function _opDoubtManualGate(user, amount, body, target) {
   if (b._testDeposit) return out;
   try {
     const own = b._doubtMovementId || b._movementId;
-    const m = target || (own ? await BankMovement.findOne({ movementId: String(own) }).select('-raw').lean() : await _hgcashManualCandidate(user.id, amount, {}))
-      || (own ? null : (await BankMovement.find({ matchedUserId: user.id, matchStatus: { $in: ['refunding', 'refunded'] } }).sort({ updatedAt: -1 }).limit(20).select('movementId amount opDoubt matchStatus refundedAt updatedAt').lean()).find((x) => {
+    let m = target || (own ? await BankMovement.findOne({ movementId: String(own) }).select('-raw').lean() : null);
+    if (!m && !own) {
+      // #1182c: UNA sola lectura con todos los estados: con dos, la que cambiaba de estado en el medio no aparecía en ninguna y se cargaba sin
+      // preguntar. 'claiming' = la automática la está cargando ahora mismo (el modal usa otra reference: entrarían las dos).
+      const cons = ['pending', 'error', 'needs_review', 'awaiting_platform'];
+      const rs = (await BankMovement.find({ matchedUserId: user.id, matchStatus: { $in: cons.concat(['claiming', 'refunding', 'refunded']) } }).sort({ createdAt: -1 }).limit(40).select('-raw').lean()).filter((x) => _amountsEqual(x.amount, amount));
+      m = rs.find((x) => cons.includes(x.matchStatus)) || rs.find((x) => {
+        if (x.opDoubt && x.opDoubt.charge && x.opDoubt.charge.used) return false; // ya se resolvió con otra carga: no volver a preguntar por ella
         const at = x.matchStatus === 'refunded' ? x.refundedAt : ((x.opDoubt && x.opDoubt.refund && x.opDoubt.refund.at) || x.updatedAt);
-        return _amountsEqual(x.amount, amount) && at && Date.now() - new Date(at).getTime() < (x.matchStatus === 'refunded' ? OD_FLY_MS : 24 * 3600000);
-      }));
+        return at && Date.now() - new Date(at).getTime() < (x.matchStatus === 'refunded' ? OD_FLY_MS : 24 * 3600000);
+      }) || await _hgcashManualCandidate(user.id, amount, {});
+    }
     if (!m) return out;
     out.id = m.movementId; out.m = m; out.ask = _opDoubtAskCharge(m, b._reference);
     if (out.ask && (out.ask.wait || !_odForced(b.doubtForce, m.movementId))) out.stop = out.ask;
