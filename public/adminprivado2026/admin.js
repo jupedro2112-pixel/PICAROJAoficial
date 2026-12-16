@@ -3630,7 +3630,7 @@ async function handleDeposit(allowRepeat, sharedForce, doubtForce) {
                 platform: (document.getElementById('depositPlatform') && document.getElementById('depositPlatform').value) || undefined,
                 bankAccount: (document.getElementById('depositBankAccount') && document.getElementById('depositBankAccount').value) || 'main', // #1001
                 allowRepeat: allowRepeat === true || undefined, // #995
-                doubtForce: doubtForce === true || undefined, // #1182: miró en el banco que la devolución sin respuesta no salió
+                doubtForce: doubtForce || undefined, // #1182: las transferencias con un intento sin respuesta que el cajero ya verificó
                 sharedForce: sharedForce === true || undefined // #1181: el agente ya vio el aviso "ya cargada en otra app" y confirmó
             })
         });
@@ -3644,11 +3644,12 @@ async function handleDeposit(allowRepeat, sharedForce, doubtForce) {
             showToast('Carga repetida cancelada (no se acreditó dos veces).', 'info');
             return;
         }
-        // #1182: esa transferencia se intentó DEVOLVER y el banco no contestó. Es OTRA pregunta que la del registro: si se dan las dos, se hacen las dos.
-        if (response.status === 409 && data && data.code === 'REFUND_UNCERTAIN' && data.canForce && doubtForce !== true) {
+        // #1182: esa transferencia tiene una devolución o una carga sin respuesta. Es OTRA pregunta que la del registro: si se dan las dos, se hacen las dos.
+        // La confirmación viaja con la transferencia que se confirmó (`doubtId`) y no vale para otra.
+        if (response.status === 409 && data && (data.code === 'REFUND_UNCERTAIN' || data.code === 'CHARGE_UNCERTAIN') && data.canForce && data.doubtId) {
             setButtonLoading(confirmBtn, false, 'Confirmar Depósito');
-            if (window.confirm('⚠️ ' + data.error + '\n\n¿Miraste en el banco y la devolución NO salió? Aceptar = cargar (queda anotado quién confirmó).')) return await handleDeposit(true, sharedForce, true);
-            showToast('No se cargó: primero mirá en el banco si la devolución salió.', 'info');
+            if (window.confirm('⚠️ ' + data.error + '\n\n¿Ya lo verificaste y querés cargar igual? (queda anotado quién confirmó)')) return await handleDeposit(true, sharedForce, (doubtForce || []).concat(data.doubtId));
+            showToast('No se cargó: primero verificá lo que dice el aviso.', 'info');
             return;
         }
         // #1181: esa transferencia ya la cargó (o la tomó) otra app. Si es OTRA, va con sharedForce (y allowRepeat: el primer intento ya contó para los 90 s).
@@ -20036,27 +20037,22 @@ async function drvConfirm(id, btn) {
 }
 // #1033: el server frena el comprobante de una transferencia que el banco YA acreditó (409 BANK_ALREADY_CHARGED); si el agente dice que es OTRA, va con force.
 async function drvConfirmFetch(id, body) {
-    let r = await authFetch('/api/admin/deposit-reviews/' + encodeURIComponent(id) + '/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    let j = await r.json().catch(() => ({}));
-    if (r.status === 409 && j && j.code === 'BANK_ALREADY_CHARGED') {
-        if (!confirm(j.error + '\n\n¿Este comprobante es de OTRA transferencia distinta (otro N° de operación)?\n\nAceptar = cargar igual · Cancelar = no cargar')) return { r, j };
-        body = Object.assign({}, body, { force: true });
-        r = await authFetch('/api/admin/deposit-reviews/' + encodeURIComponent(id) + '/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-        j = await r.json().catch(() => ({}));
+    // Cada motivo se pregunta por separado y en el orden en que aparezca (la duda puede saltar después de la del registro). Tope por las dudas.
+    for (let i = 0; i < 8; i++) {
+        const r = await authFetch('/api/admin/deposit-reviews/' + encodeURIComponent(id) + '/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        const j = await r.json().catch(() => ({})); const code = r.status === 409 && j ? j.code : null;
+        if (code === 'BANK_ALREADY_CHARGED' && !body.force) {
+            if (!confirm(j.error + '\n\n¿Este comprobante es de OTRA transferencia distinta (otro N° de operación)?\n\nAceptar = cargar igual · Cancelar = no cargar')) return { r, j };
+            body = Object.assign({}, body, { force: true });
+        } else if ((code === 'REFUND_UNCERTAIN' || code === 'CHARGE_UNCERTAIN') && j.canForce && j.doubtId) { // #1182: vale solo para ESA transferencia
+            if (!confirm('⚠️ ' + j.error + '\n\n¿Ya lo verificaste y querés cargar igual? (queda anotado quién confirmó)')) return { r, j };
+            body = Object.assign({}, body, { doubtForce: (body.doubtForce || []).concat(j.doubtId) });
+        } else if (code === 'SHARED_TAKEN' && j.canForce && !body.sharedForce) { // #1181: figura en otra app y no es la transferencia de ESTE comprobante
+            if (!confirm('🔗 ' + j.error + '\n\n¿Verificaste que es OTRA transferencia y la querés cargar igual?')) return { r, j };
+            body = Object.assign({}, body, { sharedForce: true });
+        } else return { r, j };
     }
-    // #1182: se intentó DEVOLVER y el banco no contestó. Pregunta aparte de la del registro (si se dan las dos, se hacen las dos).
-    if (r.status === 409 && j && j.code === 'REFUND_UNCERTAIN' && j.canForce) {
-        if (!confirm('⚠️ ' + j.error + '\n\n¿Miraste en el banco y la devolución NO salió? Aceptar = cargar (queda anotado quién confirmó).')) return { r, j };
-        body = Object.assign({}, body, { doubtForce: true });
-        r = await authFetch('/api/admin/deposit-reviews/' + encodeURIComponent(id) + '/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-        j = await r.json().catch(() => ({}));
-    }
-    // #1181: figura en otra app. Si el server deja (no es la transferencia de ESTE comprobante) y el agente dice que es otra, va con sharedForce.
-    if (r.status === 409 && j && j.code === 'SHARED_TAKEN' && j.canForce && confirm('🔗 ' + j.error + '\n\n¿Verificaste que es OTRA transferencia y la querés cargar igual?')) {
-        r = await authFetch('/api/admin/deposit-reviews/' + encodeURIComponent(id) + '/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({}, body, { sharedForce: true })) });
-        j = await r.json().catch(() => ({}));
-    }
-    return { r, j };
+    return { r: { ok: false, status: 409 }, j: { error: 'No se pudo confirmar: refrescá y probá de nuevo.' } };
 }
 // #908: un envío agrupado que en realidad es OTRA transferencia: se carga aparte, sin cerrar los demás envíos.
 async function drvConfirmRepeat(id, amount) {
@@ -20182,8 +20178,8 @@ async function refundBelowMin(movementId, amount) {
         let r = await authFetch(url, { method: 'POST' });
         let j = await r.json().catch(function () { return {}; });
         if (r.status === 409 && j.code === 'CHARGE_UNCERTAIN' && j.canForce) { // #1182: se intentó CARGAR y la plataforma no contestó
-            if (!confirm('⚠️ ' + j.error + '\n\n¿Miraste el saldo y la carga NO entró? Aceptar = devolver (queda anotado quién confirmó).')) return;
-            r = await authFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ doubtForce: true }) });
+            if (!confirm('⚠️ ' + j.error + '\n\n¿Ya lo verificaste y querés devolver igual? (queda anotado quién confirmó)')) return;
+            r = await authFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ doubtForce: [j.doubtId || movementId] }) });
             j = await r.json().catch(function () { return {}; });
         }
         if (!r.ok) { showToast(j.error || 'No se pudo devolver', 'error'); return; }

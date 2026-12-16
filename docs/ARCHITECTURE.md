@@ -2582,7 +2582,12 @@ marcar su Transaction con `_dniCbuDepositAcct` (si no, esa plata no cuenta para 
 
 ## ⚠️ Devolución o carga sin respuesta (#1182, 2026-12-16; siempre activo)
 
-Una transferencia termina en carga O en devolución. `BankMovement.opDoubt` (`refund` / `charge`, cada uno `{at, by}`) recuerda un intento que pudo haber salido.
+Una transferencia termina en carga O en devolución. `BankMovement.opDoubt` (`refund` / `charge`, cada uno `{at, by, n, open, ref}`) recuerda un intento en curso (`open`) o que
+pudo haber salido. `charge.used` = la carga ENTRÓ pero no consumió la transferencia (Confirmar por otro monto): `{amount, username}` dice cuál fue.
+
+**A la vez (#1182b):** `_opDoubtMark` escribe y devuelve cómo estaba la transferencia en UNA operación (`findOneAndUpdate`, `new:false`): la segunda en escribir ve a la
+primera y no llama. Frenar = `_opDoubtBack` (saca su marca; suelta el registro solo si el otro lado no sigue) + devolver el bono / el candado. Un intento abierto hace
+menos de 3 min (`OD_FLY_MS`) no se puede confirmar encima. `doubtForce` = movementId confirmados (el 409 manda `doubtId`).
 
 | Con marca de… | Camino | Qué hace |
 |---|---|---|
@@ -2590,10 +2595,13 @@ Una transferencia termina en carga O en devolución. `BankMovement.opDoubt` (`re
 | `refund` | `_hgcashCreditToPlatform`, `_advanceVerify` | `needs_review` + nota, sin llamar a la plataforma |
 | `charge` | `_refundBelowMinMovement` a mano | 409 `CHARGE_UNCERTAIN`, se confirma con `doubtForce` |
 | `charge` | `_refundBelowMinMovement` automática | `needs_review` + nota, sin llamar al banco |
-| la misma | reintento del mismo tipo | como siempre (misma reference / externalID) |
+| `refund` | devolver otra vez | sin preguntar: mismo externalID; `duplicate` ⇒ la nota manda a verificar que haya salido |
+| `charge` | cargar con la MISMA reference (automática, Confirmar por el mismo monto: `vip-hg-…`) | sin preguntar: la plataforma deduplica |
+| `charge` | cargar con OTRA reference (el modal usa una nueva cada vez: **no deduplica**) | a mano 409 `CHARGE_UNCERTAIN`; automática a revisión |
+| `charge.used` | devolver / volver a cargar | pregunta diciendo en qué carga se usó; automática a revisión |
 
 Rechazo claro = `_sharedNotCharged` (plataforma) / `_sharedCashOutRejected` (banco). Es independiente de `sharedDoubt` (que solo se escribe con el registro prendido), pero
-`_sharedDoubt()` también mira `opDoubt`. Las funciones no tiran: si la base no deja leer o escribir la marca, se sigue.
+`_sharedDoubt()` también mira `opDoubt`. Las funciones no tiran: si la base no deja leer o escribir la marca, la CARGA sigue y la DEVOLUCIÓN se frena.
 
 ## 🔗 Registro compartido de transferencias entre apps (#1181, 2026-12-16 — réplica #251 de AUTOREEMBOLSOSjygactivo; APAGADO de fábrica)
 

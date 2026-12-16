@@ -296,10 +296,13 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
   IGUALES en todas las apps: no tocarlas en una sola. `BANK_SHARED_URI` nunca en un log, el panel ni el repo. Cada AWS necesita su nombre (`SITE_URL` o
   `BANK_SHARED_APP`). Una adelantada con `advance.shSent` distinto de `false` pudo salir: no frenarla. No renombrar `// ===== #251 REGISTRO COMPARTIDO =====` / su
   `fin`. Detalle en `docs/ARCHITECTURE.md` → "🔗 Registro compartido". Test: `node scripts/test-shared-ledger.js`.
-- **Devolución / carga sin respuesta (#1182; SIEMPRE activo, sin llave):** todo camino NUEVO que cargue o devuelva una transferencia del banco escribe
-  `_opDoubtMark(movementId, 'charge' | 'refund', quién)` ANTES de llamar, y `_opDoubtClear` solo con éxito o con un rechazo claro de ese primer intento. Uno
-  automático lee antes la marca CONTRARIA (`_opDoubtRead`) y, si está, va a revisión: nunca cruza solo. A mano contesta 409 `REFUND_UNCERTAIN` / `CHARGE_UNCERTAIN` y se
-  confirma con `doubtForce` (no mezclarlo con `sharedForce`). No renombrar `// ===== #1182 INTENTO SIN RESPUESTA =====` / su `fin`. Test: `node scripts/test-shared-ledger.js`.
+- **Devolución / carga sin respuesta (#1182 / #1182b; SIEMPRE activo, sin llave):** todo camino NUEVO que cargue o devuelva una transferencia del banco llama a
+  `_opDoubtMark(movementId, 'charge' | 'refund', quién, reference)` justo ANTES de llamar y mira lo que devuelve en `prev` (cómo estaba ANTES de marcar): si ahí
+  apareció el otro lado, `_opDoubtBack` y no se llama. Después: `_opDoubtUndo` con un rechazo claro, `_opDoubtLost` sin respuesta, limpiar solo con éxito. Lo
+  automático nunca cruza (va a revisión). A mano contesta 409 `REFUND_UNCERTAIN` / `CHARGE_UNCERTAIN` y se confirma con `doubtForce` = lista de movementId
+  confirmados (nunca `true`; no mezclarlo con `sharedForce`). **El modal de carga usa una reference NUEVA cada vez: reintentar ahí NO deduplica** (por eso pregunta);
+  solo deduplican la automática y Confirmar por el mismo monto (`vip-hg-…`) y la devolución (`refund-<id>`). No renombrar `// ===== #1182 INTENTO SIN
+  RESPUESTA =====` / su `fin`, ni acortar `OD_FLY_MS`. Test: `node scripts/test-shared-ledger.js`.
 - **Listas por URL del `adminMiddleware` (#1173c / #1173d):** `OWNER_ONLY_MUTATIONS` / `STAFF_DENY_MUTATIONS` se comparan contra
   `_authzPath(req)` (= `baseUrl + path`, lo que Express usó para RUTEAR), nunca contra el texto de `req.originalUrl`: con `#x`, una URL
   absoluta o una barra invertida el texto no coincidía y Express atendía la ruta igual (un admin que no era el dueño cambiaba el CBU de todos).

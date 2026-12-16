@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-16** (#1182)
+> **Última actualización: 2026-12-16** (#1182b)
 
 ## Sesión 2026-11-09
 
@@ -16268,14 +16268,28 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
 - **Problema (anterior al registro compartido):** una transferencia menor al mínimo cuya devolución quedó sin respuesta del banco volvía a la bandeja; si después
   un agente la cargaba a mano, el cliente podía recibir las dos cosas. Y al revés: carga sin respuesta de la plataforma y después "↩ Devolver".
 - **Marca:** `BankMovement.opDoubt.refund` / `.charge` = `{at, by}`. Se escribe ANTES de llamar al banco / a la plataforma y se saca solo con éxito o con un
-  rechazo claro de un primer intento. Si no se puede leer o escribir, la operación sigue como siempre (no frena una carga normal).
+  rechazo claro de un primer intento. Si no se puede leer o escribir, la carga sigue como siempre (desde #1182b, la devolución se frena).
 - **A mano:** cargar con una devolución sin respuesta ⇒ 409 `REFUND_UNCERTAIN` (modal y Confirmar, también si el agente cambia el monto o si la devolución quedó a medias);
   devolver con una carga sin respuesta ⇒ 409 `CHARGE_UNCERTAIN` (los dos botones "↩ Devolver"). Se puede confirmar (`doubtForce`): queda una nota con quién
   confirmó y, si salió bien, la marca se limpia. Es una pregunta APARTE de la del registro compartido: si se dan las dos, se hacen las dos.
 - **Automáticos: nunca cruzan.** Con una devolución sin respuesta no se carga sola, no se deriva ni verifica una adelantada; con una carga sin respuesta no se
-  devuelve sola. Va a revisión con nota. Reintentar el MISMO tipo sigue igual (misma reference / externalID).
+  devuelve sola. Va a revisión con nota. Reintentar el MISMO tipo sigue igual (misma reference / externalID) — *corregido en #1182b: en el modal NO vale, usa una
+  reference nueva en cada carga*.
 - La nota de "monto menor al mínimo" ya no invita a cargar a mano si la devolución quedó sin respuesta: dice que primero miren el banco.
 - **No cubierto:** intentos sin respuesta ANTERIORES a este cambio (no tienen marca); una carga a mano de OTRO monto hecha desde el modal, sin elegir comprobante
   (no hay cómo saber que es la misma plata).
 - Comparado con el commit anterior en 39 escenarios normales (carga, bono, rechazo, Confirmar, devolución, adelantada, con el registro apagado / aviso / frenar): mismo
   resultado; lo único distinto es un `opDoubt: {}` vacío después de un rechazo claro. Test: `node scripts/test-shared-ledger.js` (176 casos).
+
+### 1182b. ⚠️ Carga y devolución de la misma transferencia: correcciones de la auditoría — panel v341 — SIEMPRE activo
+- **M1 — a la vez:** cada lado miraba al otro ANTES de escribir su marca, y podían salir los dos. Ahora la marca se escribe y en la misma operación se ve cómo estaba la
+  transferencia: el segundo no llama, saca su marca, devuelve el bono y contesta 409 (la automática va a revisión). También se ve una devolución que reservó la
+  transferencia y todavía no marcó, o que terminó hace menos de 3 min. Con el otro lado EN CURSO no se puede confirmar encima. Si no se puede anotar, la devolución se frena.
+- **El reclamo del registro compartido se suelta solo si el otro lado no sigue:** es de la misma app; soltarlo con la devolución en curso dejaba que otra app cargara la transferencia.
+- **M2:** Confirmar con dos transferencias iguales consume la del comprobante confirmado, no la más nueva (también con el registro apagado).
+- **M3:** Confirmar por otro monto deja anotado "ya se usó en una carga de $X de <usuario>": "↩ Devolver" y una nueva carga preguntan; la automática no la devuelve.
+- **B1:** el modal usa una reference nueva en cada carga ⇒ reintentar ahí no deduplica. Si ya hubo un intento de CARGAR sin respuesta, el modal y Confirmar preguntan (409
+  `CHARGE_UNCERTAIN`), salvo que se reintente con la misma reference. La automática tampoco recarga sola lo que se intentó a mano.
+- **B2:** si el banco contesta "duplicate", la nota dice que ya tenía el pedido y que verifiquen que haya salido.
+- **B3:** `doubtForce` es la lista de transferencias confirmadas (no `true`) y en Confirmar se pregunta en el orden en que aparezca cada motivo.
+- 39 escenarios normales comparados con el commit anterior: idénticos. Test: `node scripts/test-shared-ledger.js` (204 casos).
