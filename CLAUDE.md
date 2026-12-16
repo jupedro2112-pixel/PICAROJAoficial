@@ -80,6 +80,11 @@ Landing de pauta en Vercel: grupospicaroja.com (carpeta `landing/`). Git user: j
 
 ## Cosas que NO hay que romper (gotchas)
 
+- **Alta pública = nunca vincular (#1180, réplica #279c de BUFFALOGIROX):** `/api/auth/register`, `register-quick` (cerrada con 410) y
+  `_landingSignupHandler` (landing + entrada rápida) RECHAZAN si `syncUserToPlatform` dice `alreadyExists` (400 "Ese nombre de usuario ya está
+  en uso" / landing 409) ANTES de crear User / ChatStatus / ReferralEvent: el alta no prueba la clave del jugador, vincularlo era robarle la
+  cuenta y el saldo. Solo vinculan el login (valida la clave en 1girox), el staff y el SSO. Un alta pública NUEVA hace lo mismo. Test:
+  `node scripts/test-signup-no-link.js`.
 - **SEGURIDAD (#956, 2026-10-24):** `adminMiddleware` deja pasar a todo el staff, pero `STAFF_DENY_MUTATIONS` (server.js) rechaza a depositor/withdrawer/
   comunidad las mutaciones de sólo-admin (fichas, historias, bonos, config, clientes); una ruta admin NUEVA que mute algo sensible va a esa lista o
   chequea `req.user.role === 'admin'`. Las cuentas de landing nacen con clave ALEATORIA (ya no "asd123"); entrar con "asd123" fuerza el cambio.

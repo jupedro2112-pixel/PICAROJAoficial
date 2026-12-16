@@ -16191,3 +16191,23 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
 - **Tests:** `node scripts/test-refund-slow.js` 12 OK (simula además `giroxSimulator` #616 y apaga el cache de rangos cerrados). Suite
   completa OK salvo los 3 de siempre (`test-server-boot`, `test-sorteos-front`, `test-sorteos-server`). Sin `function` duplicadas en
   `server.js`. Env nueva opcional `REFUND_CLAIM_STATS_TIMEOUT_MS` (ARCHITECTURE).
+
+### 1180. 🔒 Registro público — ya no vincula un jugador de 1girox que existe sin probar su clave (réplica #279c de BUFFALOGIROX)
+- **Problema (seguridad, plata real):** las altas PÚBLICAS llaman `girox.syncUserToPlatform`; si el nombre ya existía en 1girox (y no en
+  nuestra base) devolvía `success:true, alreadyExists:true` y la ruta creaba la cuenta local `giroxSyncStatus:'linked'` con la clave del
+  que se registraba, sin probar la del jugador real. Cualquiera con un SMS propio podía quedarse con la cuenta de un jugador que nunca
+  entró a la app y retirarle el saldo.
+- **Arreglo (`server.js`):** con `alreadyExists` se RECHAZA antes de crear User / ChatStatus / ReferralEvent:
+  - `POST /api/auth/register` → 400 "Ese nombre de usuario ya está en uso. Elegí otro."
+  - `POST /api/auth/register-quick` (cerrada con 410; código inalcanzable, por si se reabre) → mismo 400.
+  - `_landingSignupHandler` (`/api/landing/signup` y `/api/auth/quick-entry`), rama master → 409 "No pudimos crear tu cuenta con ese
+    nombre. Probá de nuevo." (el usuario sale con sufijo al azar). La rama con key de publicista ya rechazaba (`createUserAsPublisher`
+    devuelve `success:false` con `alreadyExists`).
+- **No tocado (a propósito):** `/api/auth/login` (valida la clave contra 1girox antes de crear/vincular), altas del staff (`/api/users`,
+  `/api/admin/users`, publisher_admin, `/api/admnuevo`), SSO `platformSessionHandler` (auto-reparación), `giroxService` / adaptadores.
+- **Riesgo que queda (para el owner):** en la landing, el paso multi-plataforma (#224) marca `platforms.<id>.status:'linked'` si el
+  nombre ya existía en Ganamos / JUGAYGANA; y el SSO a esas plataformas abre sesión por username (`createSession`). Con el sufijo al azar
+  el atacante no elige el nombre, pero con `/api/auth/register` (nombre elegido) el SSO a una plataforma secundaria podría abrir la
+  cuenta de un jugador homónimo de esa plataforma. No se cambió (SSO fuera del alcance); revisar si hay plataformas secundarias conectadas.
+- **Tests:** `node scripts/test-signup-no-link.js` (nuevo, 22 OK; falla con el server.js anterior). Suite completa OK salvo los 3 de
+  siempre (`test-server-boot`, `test-sorteos-front`, `test-sorteos-server`, que ya fallaban antes). Sin `function` duplicadas en `server.js`.

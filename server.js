@@ -8303,8 +8303,15 @@ app.post('/api/auth/register', authLimiter, registerIpLimiter, async (req, res) 
         }
         return res.status(400).json({ error: 'No se pudo crear el usuario en la plataforma: ' + (jgResult.error || 'Error desconocido') });
       }
+      // #1180 (réplica #279c de BUFFALOGIROX): alta pública ⇒ nunca vincular un jugador que ya existe en 1girox. El registro no
+      // prueba su clave: vincularlo era quedarse con la cuenta y el saldo de alguien que todavía no entró a la app. Ese jugador entra
+      // por el login (que valida su clave de 1girox) o lo vincula un cajero desde el panel.
+      if (jgResult.alreadyExists) {
+        logger.warn(`[Register] ${username} ya existe en 1girox y no está en la base: registro rechazado (no se vincula sin su clave)`);
+        return res.status(400).json({ error: 'Ese nombre de usuario ya está en uso. Elegí otro.' });
+      }
       
-      logger.info(`User created/linked in JUGAYGANA: ${username}`);
+      logger.info(`User created in JUGAYGANA: ${username}`);
     } catch (jgError) {
       logger.error(`Error creating user in JUGAYGANA: ${jgError.message}`);
       return res.status(400).json({ error: 'Error al crear usuario en la plataforma. Intenta con otro nombre de usuario.' });
@@ -8540,6 +8547,8 @@ app.post('/api/auth/register-quick', authLimiter, registerIpLimiter, async (req,
       if (!jgResult.success && !jgResult.alreadyExists) {
         return res.status(400).json({ error: 'No se pudo crear el usuario en la plataforma: ' + (jgResult.error || 'Error desconocido') });
       }
+      // #1180 (réplica #279c de BUFFALOGIROX): alta pública ⇒ nunca vincular un jugador que ya existe en 1girox (ruta cerrada con 410; por si se reabre).
+      if (jgResult.alreadyExists) return res.status(400).json({ error: 'Ese nombre de usuario ya está en uso. Elegí otro.' });
     } catch (jgError) {
       logger.error(`[register-quick] Error JUGAYGANA: ${jgError.message}`);
       return res.status(400).json({ error: 'Error al crear usuario en la plataforma. Intenta con otro nombre de usuario.' });
@@ -8785,6 +8794,13 @@ async function _landingSignupHandler(req, res) {
         if (!r.success && !r.alreadyExists) {
           logger.warn(`[landing-signup] sync 1girox (master) falló para ${username}: ${r.error}`);
           return res.status(400).json({ error: 'No pudimos crear tu cuenta en la plataforma. Probá de nuevo en un momento.' });
+        }
+        // #1180 (réplica #279c de BUFFALOGIROX): alta pública ⇒ nunca vincular un jugador de 1girox que ya existe (no se prueba su
+        // clave). El usuario se arma con un sufijo al azar: otro intento sale con otro nombre. (La rama con key de publicista ya
+        // rechaza: createUserAsPublisher devuelve success:false con alreadyExists.)
+        if (r.alreadyExists) {
+          logger.warn(`[landing-signup] ${username} ya existe en 1girox (master): no se vincula`);
+          return res.status(409).json({ error: 'No pudimos crear tu cuenta con ese nombre. Probá de nuevo.' });
         }
       }
     } catch (gErr) {
