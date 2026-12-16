@@ -16257,3 +16257,9 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
 - Test: `node scripts/test-shared-ledger.js` (135 casos).
 - **#1181c — lo DERIVADO no se anota:** una transferencia `redirected` (el cliente eligió una plataforma sin API) se carga en OTRA página,
   que puede estar en el registro. Anotarla como cargada acá la habría frenado allá. Reemplaza lo que diga #1181b sobre `redirected`.
+- **#1181d — segunda auditoría (aprobada, cuatro detalles):** el motivo de una devolución frenada termina en "· menor al mínimo" y Soltar lo conserva (si no,
+  el panel no mostraba "↩ Devolver") · la alerta de una devolución dice "se DEVOLVIÓ", no "se cargó" · una adelantada soltada por la otra app toma SU
+  transferencia aunque haya otra igual pendiente · si la frenó el registro, la nota ya no pide cargar la suma a mano.
+- **⚠️ RIESGO CONOCIDO, anterior al registro compartido — pendiente de que el dueño decida (NO se tocó):** si el banco no contesta una devolución de menor al
+  mínimo, la transferencia vuelve a la bandeja aunque la plata pudo haber salido; si después un agente la carga a mano, el cliente recibe las dos cosas. Y al
+  revés: carga a mano sin respuesta clara de la plataforma y después se devuelve. Pasa dentro de la MISMA app, con el registro prendido o apagado.
