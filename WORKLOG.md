@@ -16212,6 +16212,12 @@ recargas se mandan todas, sin ventana de tiempo. La landing externa, cuando el d
 - **Tests:** `node scripts/test-signup-no-link.js` (nuevo, 22 OK; falla con el server.js anterior). Suite completa OK salvo los 3 de
   siempre (`test-server-boot`, `test-sorteos-front`, `test-sorteos-server`, que ya fallaban antes). Sin `function` duplicadas en `server.js`.
 
+### 🔗 Registro compartido: avisa al llegar el comprobante si esa transferencia ya se cargó en otra app (2026-12-17)
+
+Prueba del owner: el mismo comprobante en PICAROJA (23:29) y en PAUTANUEVA (23:46), los dos en "frenar": la segunda no avisó y decía "cargá a
+mano". `_sharedReceiptCheck` solo miraba si el COMPROBANTE estaba anotado en otra app (los que llegaron antes de prender el registro no están).
+Ahora mira también la TRANSFERENCIA por su COELSA (`lookup`): "YA SE CARGÓ / está tomada en X". Solo avisa: el freno de la carga no cambió.
+
 ### 1181. 🔗 Registro compartido de transferencias entre apps (réplica #251 de AUTOREEMBOLSOSjygactivo, con las correcciones 251b/251c) — panel v338 — APAGADO de fábrica
 - **Para qué:** varias apps del dueño comparten banco y cada una solo ve sus cargas ⇒ la misma transferencia se podía cargar en dos. Todas anotan en
   una base común chica (`BANK_SHARED_URI`, secret) antes de acreditar. `src/services/sharedLedger.js` es copia EXACTA del origen (el test fija su sha256).

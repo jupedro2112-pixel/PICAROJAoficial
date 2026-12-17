@@ -447,5 +447,8 @@ const rowsT = () => (shared.cs.transfers ? shared.cs.transfers.rows : []);
   // ── todo camino que acredita una transferencia pasa por el registro ──
   const callers = srv.split('\n').map((l) => l.match(/await _depositWithBonus\(/) ? l : null).filter(Boolean).length;
   t('hay 3 llamadas a _depositWithBonus y las 3 funciones reclaman antes (un camino nuevo tiene que sumarse)', callers === 3 && [['async function _hgcashCreditToPlatform(', '_sharedClaim('], ['async function _agentDepositHandler(', '_sharedManualGate('], ['async function _advanceFinish(', '_sharedAdvanceClaim(']].every(([f, g]) => { const s = fnSrc(f); return s.indexOf(g) > 0 && s.indexOf(g) < s.indexOf('await _depositWithBonus('); }), callers);
+  for (const [st, re] of [['charged', /YA SE CARGÓ en a\.com \(@ana\)/], ['claimed', /está tomada \(sin terminar\) en a\.com/]]) { // el comprobante llegó a la otra app ANTES de prender el registro: allá no quedó anotado, la transferencia sí
+    const [x, y] = pair('block'), cz9 = 'D4RO172VPXOW8MKD2KJ3QE'; if (st === 'charged') await x.ledger.markCharged('a.com', ['c:' + cz9], { username: 'ana' }); else await x.ledger.claim('a.com', ['c:' + cz9], { username: 'ana' });
+    await y.F._sharedReceiptCheck({ imageHash: 'zz', coelsaId: cz9, userId: 'u2', username: 'otro2', amount: 7700 }); t(`comprobante de una transferencia que otra app tiene (${st}) ⇒ avisa al llegar`, y.notes.filter((n) => re.test(n)).length === 1 && y.notes.length === 1, y.notes); }
   console.log(`\n${ok} ok, ${fail} fallaron`); process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });
