@@ -54,7 +54,7 @@ const GOLDEN = [
   {"m": {"movementId": "fp:ABC123", "provider": "finpro", "coelsaCode": "LMNK8O9Z5E7Q1R2V9XY4WP", "fromName": "GOMEZ*JUAN CARLOS", "fromCBU": "0000013000099999999999", "fromCUIT": "27111222334"}, "keys": ["c:LMNK8O9Z5E7Q1R2V9XY4WP", "m:finpro:fp:ABC123"], "name": "65895fc699ee7fd4693a393831c8d49ef2db1905f6238d1ae1f4c1a5a9fdfd80", "people": ["65895fc699ee7fd4693a393831c8d49ef2db1905f6238d1ae1f4c1a5a9fdfd80", "598ef56efb10e9601d7ecb5e2ef696eb73be74260b64d52a461b38c40c57b66b", "02219551db62bce5d7acc91d3320987929f1c5d9382b131cf81a3158130fd306"]}
 ];
 // GOLDEN: lo que da el código REAL del origen (AUTOREEMBOLSOS 18dc8af: transferKeys, _bankFromKey/_normName, _sharedPeople) para estos avisos.
-const SERVICE_SHA = '1ef865d3770d6226a4086c6cbe001b18851207e0fcc3d8a3c100665b894f5d34'; // sharedLedger.js: copia EXACTA del origen
+const SERVICE_SHA = '8e8b36a09d02bb82e6012a9e0dff243c53bfe6810f76a34074437f0cea2446a0'; // sharedLedger.js: copia EXACTA del origen
 
 // Todo lo que el código use y acá no esté definido es una función que contesta null (y cualquier propiedad suya, también).
 const stub = () => new Proxy(function () { return Promise.resolve(null); }, { get: (f, k) => (k === 'then' || typeof k === 'symbol' ? undefined : stub()) });
@@ -447,6 +447,19 @@ const rowsT = () => (shared.cs.transfers ? shared.cs.transfers.rows : []);
   // ── todo camino que acredita una transferencia pasa por el registro ──
   const callers = srv.split('\n').map((l) => l.match(/await _depositWithBonus\(/) ? l : null).filter(Boolean).length;
   t('hay 3 llamadas a _depositWithBonus y las 3 funciones reclaman antes (un camino nuevo tiene que sumarse)', callers === 3 && [['async function _hgcashCreditToPlatform(', '_sharedClaim('], ['async function _agentDepositHandler(', '_sharedManualGate('], ['async function _advanceFinish(', '_sharedAdvanceClaim(']].every(([f, g]) => { const s = fnSrc(f); return s.indexOf(g) > 0 && s.indexOf(g) < s.indexOf('await _depositWithBonus('); }), callers);
+  { // 👥 lista de quiénes repiten comprobante (solo lectura)
+    const [x, y] = pair('block'), hoy = (u, i, c) => ({ imageHash: i, userId: u, username: u, amount: c }), rep = async (z) => { const q = await z.call('GET /api/admin/shared-ledger/repeats'); return q.j || q.body || q.json; };
+    let l = await rep(x); t('lista de repetidos: vacía si no hay', l && l.total === 0, l);
+    await x.F._sharedReceiptCheck(hoy('ana', 'r1', 1000)); await x.F._sharedReceiptCheck(hoy('leo', 'r3', 50)); await y.F._sharedReceiptCheck(hoy('anab', 'r1', 1000)); await x.F._sharedReceiptCheck(hoy('ana', 'r2', 500)); await y.F._sharedReceiptCheck(hoy('anab', 'r2', 500)); await y.F._sharedReceiptCheck(hoy('otro', 'r9', 9));
+    await new Promise((r) => setTimeout(r, 20)); l = await rep(y); const g = l.people[0];
+    t('lista de repetidos: una persona, 2 cuentas, 2 veces, $1.500; quien no repitió no aparece', l.total === 1 && g.accounts.length === 2 && g.times === 2 && g.amount === 1500 && g.cases.every((c) => c.first.username === 'ana' && c.then.username === 'anab'), l);
+    const [m, n] = pair('block'), cz8 = 'JMQKYZ9QGRLPG61VNV50P3', cc = (u) => ({ ...hoy(u, 'q' + u, 1000), coelsaCode: cz8, coelsaId: cz8 }), w20 = () => new Promise((r) => setTimeout(r, 20));
+    await m.ledger.receipt('c.com', ['c:' + cz8], { username: 'ana' }); await Promise.all([m.F._sharedReceiptCheck(cc('anam')), m.F._sharedReceiptCheck(cc('anam'))]); await n.F._sharedReceiptCheck(cc('anan')); await w20(); l = await rep(m);
+    t('lista de repetidos: el mismo comprobante en 3 apps y leído dos veces cuenta UNO, $1.000, 2 casos', l.total === 1 && l.people[0].accounts.length === 3 && l.people[0].times === 1 && l.people[0].amount === 1000 && l.people[0].cases.length === 2 && l.people[0].cases.every((c) => c.sent), l);
+    for (const [via, total] of [['manual', 1], ['devolución', 0]]) { const [k, q] = pair('block'); await k.ledger.markCharged('a.com', ['c:' + cz8], { username: 'ana', via }); await q.F._sharedReceiptCheck(cc('otro')); await w20(); l = await rep(q);
+      t(`lista de repetidos: allá solo está la transferencia (${via}) ⇒ ${total ? 'no dice que lo mandaron dos veces' : 'no aparece'}`, l.total === total && (!total || l.people[0].cases[0].sent === false), l); }
+    const [off] = pair('off'); t('lista de repetidos: apagado ⇒ 404', (await off.call('GET /api/admin/shared-ledger/repeats')).code === 404);
+  }
   for (const [st, re] of [['charged', /YA SE CARGÓ en a\.com \(@ana\)/], ['claimed', /está tomada \(sin terminar\) en a\.com/]]) { // el comprobante llegó a la otra app ANTES de prender el registro: allá no quedó anotado, la transferencia sí
     const [x, y] = pair('block'), cz9 = 'D4RO172VPXOW8MKD2KJ3QE'; if (st === 'charged') await x.ledger.markCharged('a.com', ['c:' + cz9], { username: 'ana' }); else await x.ledger.claim('a.com', ['c:' + cz9], { username: 'ana' });
     await y.F._sharedReceiptCheck({ imageHash: 'zz', coelsaId: cz9, userId: 'u2', username: 'otro2', amount: 7700 }); t(`comprobante de una transferencia que otra app tiene (${st}) ⇒ avisa al llegar`, y.notes.filter((n) => re.test(n)).length === 1 && y.notes.length === 1, y.notes); }

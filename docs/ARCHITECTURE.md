@@ -2605,6 +2605,9 @@ Rechazo claro = `_sharedNotCharged` (plataforma) / `_sharedCashOutRejected` (ban
 
 ## 🔗 Registro compartido de transferencias entre apps (#1181, 2026-12-16 — réplica #251 de AUTOREEMBOLSOSjygactivo; APAGADO de fábrica)
 
+**👥 Lista de repetidos (solo lectura):** `sharedLedger.event()` copia a `repeats` (TTL 180 días) los avisos de `REPEAT_KINDS`; `repeats()` los junta con
+`events` y `groupRepeats` une cuentas por comprobante. Ruta `GET /api/admin/shared-ledger/repeats`. No bloquea ni marca a nadie.
+
 **Base común** (`src/services/sharedLedger.js`, copia exacta del origen; conexión aparte con `BANK_SHARED_URI`, leída al usarla): `transfers` (`_id` =
 clave, único = candado), `receipts`, `unlinked` (cargas a mano sin transferencia, 3 días), `people`, `events`, `apps`. Claves: `c:<COELSA>` y
 `m:<banco>:<movementId>`; se reclaman todas o ninguna. Titular / CBU / CUIT solo como sha256, con la MISMA normalización en todas las apps
